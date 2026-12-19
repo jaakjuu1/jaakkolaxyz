@@ -48,6 +48,12 @@ back. The Ateneum release in detail: [docs/ateneum-p0-deploy.md](docs/ateneum-p0
 The public site (home, blog, privacy, `/learn/`, `/reports/`, `/pelit/`) is the EmDash app in `cms/`:
 its runbook is [docs/deploy-cms.md](docs/deploy-cms.md). Blog posts are edited in the EmDash admin.
 
+## vesiviljely.jaakkola.xyz
+
+A separate static site on `teppo-server` (`/srv/vesiviljely`), not in this repo or in any
+git: the server holds the only copy. To add or change a page or file there, read
+[docs/deploy-vesiviljely.md](docs/deploy-vesiviljely.md) first.
+
 ## Rules
 
 - Do not commit secrets, `.env*`, SQLite databases or backups; `.gitignore`
