@@ -8,6 +8,9 @@ manifest, stop/apply/start with automatic restore) see
 The public site (home, blog, privacy, `/learn/`, `/reports/`) is the EmDash app in `cms/`, with
 its own runbook: [deploy-cms.md](deploy-cms.md). Until that cutover, Express still serves it.
 
+`vesiviljely.jaakkola.xyz` is a separate static site on the same server, not in this repo:
+[deploy-vesiviljely.md](deploy-vesiviljely.md).
+
 **Every step that writes to `teppo-server` needs Juuso's explicit yes**, including
 service restarts. A runbook is a plan, not permission.
 
