@@ -14,6 +14,21 @@ export interface NewsletterEmail {
   idempotencyKey?: string;
 }
 
+export class NewsletterMailError extends Error {
+  status: number;
+  retryAfterMs: number | null;
+  constructor(message: string, status = 500, retryAfterMs: number | null = null) {
+    super(message);
+    this.name = "NewsletterMailError";
+    this.status = status;
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
+export function isRetryableMailError(error: unknown): error is NewsletterMailError {
+  return error instanceof NewsletterMailError && (error.status === 429 || error.status >= 500);
+}
+
 export interface NewsletterMailer {
   send(email: NewsletterEmail): Promise<{ id: string }>;
   sendBatch(emails: NewsletterEmail[], idempotencyKey?: string): Promise<{ ids: string[] }>;
@@ -89,7 +104,12 @@ export function createResendMailer(apiKey: string): NewsletterMailer {
         },
         email.idempotencyKey ? { idempotencyKey: hashIdempotencyKey(email.idempotencyKey) } : undefined,
       );
-      if (error) throw new Error(`${error.name}: ${error.message}`);
+      if (error) {
+        throw new NewsletterMailError(
+          `${error.name}: ${error.message}`,
+          error.statusCode ?? 500,
+        );
+      }
       return { id: data?.id ?? "unknown" };
     },
     async sendBatch(emails, idempotencyKey) {
@@ -162,8 +182,10 @@ export function buildIssueEmail(opts: {
   teaser: string;
   readUrl: string;
   unsubscribeUrl: string;
+  listUnsubscribeUrl?: string;
 }): NewsletterEmail {
   const subject = opts.title;
+  const listUrl = opts.listUnsubscribeUrl ?? opts.unsubscribeUrl;
   const text = `${opts.title}\n\n${opts.teaser}\n\nLue koko numero: ${opts.readUrl}\n\nPeruuta tilaus: ${opts.unsubscribeUrl}\n`;
   const html = `
     <h1>${escapeHtml(opts.title)}</h1>
@@ -179,10 +201,34 @@ export function buildIssueEmail(opts: {
     html,
     text,
     headers: {
-      "List-Unsubscribe": `<${opts.unsubscribeUrl}>`,
+      "List-Unsubscribe": `<${listUrl}>`,
       "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
     },
   };
+}
+
+export async function sendWithRetry(
+  mailer: NewsletterMailer,
+  email: NewsletterEmail,
+  options: {
+    attempts?: number;
+    sleep?: (ms: number) => Promise<void>;
+  } = {},
+): Promise<{ id: string }> {
+  const attempts = options.attempts ?? 4;
+  const sleep = options.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      return await mailer.send(email);
+    } catch (error) {
+      lastError = error;
+      if (!isRetryableMailError(error) || attempt === attempts) throw error;
+      const wait = error.retryAfterMs ?? Math.min(8000, 250 * 2 ** (attempt - 1));
+      await sleep(wait);
+    }
+  }
+  throw lastError;
 }
 
 /**

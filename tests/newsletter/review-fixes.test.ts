@@ -313,6 +313,118 @@ test("final send is blocked in sink mode", async () => {
   assert.equal(body.message, "sink_mode");
 });
 
+test("RFC 8058 POST to the List-Unsubscribe header URL unsubscribes", async () => {
+  await confirmEmail("rfc@example.test");
+  upsertDraft({
+    slug: "2027-04-01-rfc",
+    title: "RFC-numero",
+    date: "2027-04-01",
+    teaser: "RFC",
+    markdown: "RFC body",
+    source: "test",
+  });
+  publishIssue("2027-04-01-rfc");
+  const send = await json("/api/dashboard/newsletter/issues/2027-04-01-rfc/send", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ confirm: true }),
+  });
+  assert.equal(send.status, 200);
+  const mail = [...mailer.sent].reverse().find((row) => row.to === "rfc@example.test" && row.subject === "RFC-numero");
+  assert.ok(mail);
+  const headerUrl = mail!.headers!["List-Unsubscribe"].replace(/^<|>$/g, "");
+  assert.match(headerUrl, /\/api\/newsletter\/unsubscribe\?token=/);
+  assert.match(mail!.html, /\/uutiskirje\/peru\?token=/);
+  const target = new URL(headerUrl);
+  const res = await fetch(`${baseUrl}${target.pathname}${target.search}`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: "List-Unsubscribe=One-Click",
+  });
+  assert.equal(res.status, 200);
+  const { openNewsletterDb } = await import("../../server/newsletter-db");
+  const row = openNewsletterDb()
+    .sqlite.prepare("SELECT status FROM newsletter_subscribers WHERE email = ?")
+    .get("rfc@example.test") as { status: string };
+  assert.equal(row.status, "unsubscribed");
+});
+
+test("a retry rebuilds a byte-identical issue email payload", async () => {
+  await confirmEmail("ident@example.test");
+  upsertDraft({
+    slug: "2027-04-08-ident",
+    title: "Ident-numero",
+    date: "2027-04-08",
+    teaser: "Ident",
+    markdown: "Ident body",
+    source: "test",
+  });
+  publishIssue("2027-04-08-ident");
+  const { sendIssue } = await import("../../server/newsletter");
+  const payloads: string[] = [];
+  const original = mailer.send.bind(mailer);
+  mailer.send = async (email) => {
+    if (email.subject === "Ident-numero" && email.to === "ident@example.test") {
+      payloads.push(JSON.stringify(email));
+      if (payloads.length === 1) throw new Error("provider timeout");
+    }
+    return original(email);
+  };
+  try {
+    const first = await sendIssue(deps(), "2027-04-08-ident");
+    assert.equal(first.ok, false);
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    const second = await sendIssue(deps(), "2027-04-08-ident");
+    assert.equal(second.ok, true);
+    assert.equal(payloads.length, 2);
+    assert.equal(payloads[0], payloads[1]);
+  } finally {
+    mailer.send = original;
+  }
+});
+
+test("a 429 is retried after Retry-After and the send completes", async () => {
+  await confirmEmail("pace@example.test");
+  upsertDraft({
+    slug: "2027-04-15-pace",
+    title: "Pace-numero",
+    date: "2027-04-15",
+    teaser: "Pace",
+    markdown: "Pace body",
+    source: "test",
+  });
+  publishIssue("2027-04-15-pace");
+  const { sendIssue } = await import("../../server/newsletter");
+  const { NewsletterMailError } = await import("../../server/newsletter-email");
+  const waits: number[] = [];
+  let calls = 0;
+  const original = mailer.send.bind(mailer);
+  mailer.send = async (email) => {
+    if (email.subject === "Pace-numero" && email.to === "pace@example.test") {
+      calls += 1;
+      if (calls === 1) throw new NewsletterMailError("rate limited", 429, 25);
+    }
+    return original(email);
+  };
+  try {
+    const result = await sendIssue(
+      {
+        ...deps(),
+        paceMs: 0,
+        sleep: async (ms) => {
+          waits.push(ms);
+        },
+      },
+      "2027-04-15-pace",
+    );
+    assert.equal(result.ok, true);
+    assert.deepEqual(waits, [25]);
+    assert.equal(calls, 2);
+  } finally {
+    mailer.send = original;
+  }
+});
+
 test("issue emails link to the normal issue URL, not a one-time access token", async () => {
   await confirmEmail("linkki@example.test");
   upsertDraft({

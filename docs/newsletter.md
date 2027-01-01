@@ -11,7 +11,7 @@ explicit yes.
 | Public pages `/uutiskirje`, `/uutiskirje/<slug>`, confirm/unsubscribe landings | EmDash (`cms/`) |
 | Subscribe, confirm, magic-link, unsubscribe, gated issue JSON, draft API | Express `:5000` (`server/newsletter-*.ts`) |
 | Admin preview / test-send / send | `/dashboard/newsletter` and `/api/dashboard/newsletter/*` (Caddy Basic Auth, same as the ops dashboard) |
-| Subscriber list, issues, send log | SQLite `data/newsletter.db` (Drizzle schema in `shared/newsletter-schema.ts`) |
+| Subscriber list, issues, send log | SQLite `data/newsletter/newsletter.db` (Drizzle schema in `shared/newsletter-schema.ts`) |
 | Local mail | `NEWSLETTER_EMAIL_MODE=sink` writes HTML+JSON under `data/newsletter/sink/` and does **not** call Resend |
 
 The public list shows only title, date and teaser. The markdown body is returned
@@ -48,9 +48,9 @@ Email links (all signed, purpose-bound):
 | Confirm signup | 48 h, single use | email opens `/uutiskirje/vahvista?token=`; confirm is `POST` |
 | Read / log in | issue URL | `/uutiskirje/<slug>`; login form sends a 30 min access link |
 | Session cookie | 30 d | set after confirm or access; bound to unsubscribe generation |
-| Unsubscribe | ~10 years, deterministic | email opens `/uutiskirje/peru?token=`; `POST` unsubscribes. RFC 8058 one-click `POST` still works. |
+| Unsubscribe | ~10 years, deterministic | body link opens `/uutiskirje/peru?token=`; `POST` unsubscribes. |
 
-Every issue email includes `List-Unsubscribe` and `List-Unsubscribe-Post: List-Unsubscribe=One-Click`.
+Every issue email includes `List-Unsubscribe: </api/newsletter/unsubscribe?token=…>` and `List-Unsubscribe-Post: List-Unsubscribe=One-Click`. A one-click POST to that API URL unsubscribes immediately.
 
 Only `status=confirmed` rows receive issues. Consent times:
 `consent_requested_at`, `consent_confirmed_at`, `unsubscribed_at`.
@@ -191,7 +191,7 @@ Do not run these from this PR.
 ### 1. Express (`jaakkolaxyz.service`)
 
 Same pattern as [deploy.md](deploy.md): build from the merge commit, back up
-SQLite (`data/newsletter.db` once it exists), stop, copy `dist/index.cjs` **and**
+SQLite (`data/newsletter/newsletter.db` once it exists), stop, copy `dist/index.cjs` **and**
 `public-static/dashboard/newsletter.html` (the admin route reads that source
 path, not only `dist/public/`), start.
 

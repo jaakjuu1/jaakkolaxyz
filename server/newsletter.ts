@@ -21,6 +21,7 @@ import {
   createDefaultMailer,
   newsletterFromAddress,
   publicSiteUrl,
+  sendWithRetry,
   syncResendAudience,
   type NewsletterMailer,
 } from "./newsletter-email";
@@ -48,6 +49,8 @@ export interface NewsletterDeps {
   now?: () => number;
   log?: (message: string) => void;
   env?: NodeJS.ProcessEnv;
+  paceMs?: number;
+  sleep?: (ms: number) => Promise<void>;
 }
 
 export interface PublicIssue {
@@ -118,7 +121,12 @@ function clock(deps: NewsletterDeps): number {
 function issueToken(
   deps: NewsletterDeps,
   purpose: TokenPurpose,
-  subscriber: { id: string; email: string; unsub_generation?: number | null },
+  subscriber: {
+    id: string;
+    email: string;
+    unsub_generation?: number | null;
+    consent_confirmed_at?: number | null;
+  },
   extraNonce?: string,
 ): string {
   const now = clock(deps);
@@ -134,7 +142,9 @@ function issueToken(
   }
   if (purpose === "unsubscribe") {
     payload.n = `unsub-${subscriber.id}-${payload.g}`;
-    payload.exp = Math.floor(now / 1000) + TOKEN_TTL_SECONDS.unsubscribe;
+    // Fixed expiry from the stored confirm timestamp so retries keep the same payload.
+    const issuedAt = subscriber.consent_confirmed_at ?? 0;
+    payload.exp = issuedAt + TOKEN_TTL_SECONDS.unsubscribe;
   }
   return signToken(deps.secret, payload);
 }
@@ -332,12 +342,42 @@ export async function unsubscribeByToken(
   return { ok: true };
 }
 
+export function unsubscribeTokenFor(
+  deps: NewsletterDeps,
+  subscriber: {
+    id: string;
+    email: string;
+    unsub_generation?: number | null;
+    consent_confirmed_at?: number | null;
+  },
+): string {
+  return issueToken(deps, "unsubscribe", subscriber);
+}
+
 export function unsubscribeUrlFor(
   deps: NewsletterDeps,
-  subscriber: { id: string; email: string; unsub_generation?: number | null },
+  subscriber: {
+    id: string;
+    email: string;
+    unsub_generation?: number | null;
+    consent_confirmed_at?: number | null;
+  },
 ): string {
-  const token = issueToken(deps, "unsubscribe", subscriber);
+  const token = unsubscribeTokenFor(deps, subscriber);
   return `${deps.publicUrl}/uutiskirje/peru?token=${encodeURIComponent(token)}`;
+}
+
+export function listUnsubscribeUrlFor(
+  deps: NewsletterDeps,
+  subscriber: {
+    id: string;
+    email: string;
+    unsub_generation?: number | null;
+    consent_confirmed_at?: number | null;
+  },
+): string {
+  const token = unsubscribeTokenFor(deps, subscriber);
+  return `${deps.publicUrl}/api/newsletter/unsubscribe?token=${encodeURIComponent(token)}`;
 }
 
 export function issueReadUrl(deps: NewsletterDeps, slug: string): string {
@@ -478,6 +518,7 @@ function issueEmailFor(deps: NewsletterDeps, issue: IssueRow, subscriber: Subscr
     teaser: issue.teaser,
     readUrl: issueReadUrl(deps, issue.slug),
     unsubscribeUrl: unsubscribeUrlFor(deps, subscriber),
+    listUnsubscribeUrl: listUnsubscribeUrlFor(deps, subscriber),
   });
 }
 
@@ -491,10 +532,11 @@ export async function testSendIssue(
   const email = normalizeEmail(toEmail);
   if (!z.string().email().safeParse(email).success) return { ok: false, reason: "invalid_email" };
   const existing = getSubscriberByEmail(email);
-  const unsubscribeUrl =
-    existing && existing.status === "confirmed"
-      ? unsubscribeUrlFor(deps, existing)
-      : `${deps.publicUrl}/uutiskirje`;
+  const confirmed = existing && existing.status === "confirmed" ? existing : null;
+  const unsubscribeUrl = confirmed ? unsubscribeUrlFor(deps, confirmed) : `${deps.publicUrl}/uutiskirje`;
+  const listUnsubscribeUrl = confirmed
+    ? listUnsubscribeUrlFor(deps, confirmed)
+    : `${deps.publicUrl}/uutiskirje`;
   const readUrl = issueReadUrl(deps, issue.slug);
   const message = buildIssueEmail({
     from: deps.from,
@@ -503,6 +545,7 @@ export async function testSendIssue(
     teaser: issue.teaser,
     readUrl,
     unsubscribeUrl,
+    listUnsubscribeUrl,
   });
   await deps.mailer.send({ ...message, idempotencyKey: `nl-test-${issue.id}-${email}-${nowSeconds(clock(deps))}` });
   deps.log?.(`test send of ${issue.slug} to a single address`);
@@ -593,11 +636,19 @@ export async function sendIssue(
       return !row || row.provider_id === "queued" || row.provider_id === null;
     });
 
-    for (const sub of pending) {
-      const result = await deps.mailer.send({
-        ...issueEmailFor(deps, issue, sub),
-        idempotencyKey: `nl-issue-${issue.id}-${sub.id}`,
-      });
+    const paceMs = deps.paceMs ?? (process.env.NODE_ENV === "test" ? 0 : 120);
+    const sleep = deps.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
+    for (let i = 0; i < pending.length; i++) {
+      const sub = pending[i];
+      if (i > 0 && paceMs > 0) await sleep(paceMs);
+      const result = await sendWithRetry(
+        deps.mailer,
+        {
+          ...issueEmailFor(deps, issue, sub),
+          idempotencyKey: `nl-issue-${issue.id}-${sub.id}`,
+        },
+        { sleep },
+      );
       db.prepare(
         `UPDATE newsletter_deliveries SET sent_at = ?, provider_id = ?
          WHERE issue_id = ? AND subscriber_id = ? AND kind = 'issue'`,

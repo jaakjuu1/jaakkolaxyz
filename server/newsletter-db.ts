@@ -5,7 +5,7 @@ import path from "path";
 import * as schema from "@shared/newsletter-schema";
 
 export function newsletterDbPath(): string {
-  return process.env.NEWSLETTER_DB_PATH || path.resolve(process.cwd(), "data", "newsletter.db");
+  return process.env.NEWSLETTER_DB_PATH || path.resolve(process.cwd(), "data", "newsletter", "newsletter.db");
 }
 
 export function newsletterInboxDir(): string {
@@ -29,7 +29,10 @@ export function openNewsletterDb(dbPath = newsletterDbPath()) {
     sqlite = null;
     db = null;
   }
-  ensurePrivateDir(path.dirname(dbPath));
+  const parent = path.dirname(dbPath);
+  fs.mkdirSync(parent, { recursive: true });
+  // Never chmod the shared data/ directory: other apps keep SQLite files there.
+  if (path.basename(parent) !== "data") ensurePrivateDir(parent);
   sqlite = new Database(dbPath);
   sqlite.pragma("journal_mode = WAL");
   sqlite.pragma("foreign_keys = ON");

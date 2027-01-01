@@ -247,6 +247,8 @@ test("unsubscribe is one click and then the full body is denied", async () => {
   assert.ok(issueMail);
   assert.equal(issueMail?.headers?.["List-Unsubscribe-Post"], "List-Unsubscribe=One-Click");
   const unsubUrl = issueMail!.headers!["List-Unsubscribe"].replace(/^<|>$/g, "");
+  assert.match(unsubUrl, /\/api\/newsletter\/unsubscribe\?token=/);
+  assert.match(issueMail!.html, /\/uutiskirje\/peru\?token=/);
   const token = new URL(unsubUrl).searchParams.get("token");
   assert.ok(token);
 
@@ -258,20 +260,17 @@ test("unsubscribe is one click and then the full body is denied", async () => {
   const stillOpen = await json("/api/newsletter/issues/2027-01-01-avaus", { headers: { cookie } });
   assert.equal(stillOpen.body.data.gated, false);
 
-  const unsub = await postUnsubscribe(token!);
-  assert.equal(unsub.status, 302);
-  assert.match(unsub.headers.get("location") ?? "", /peruttu\?tila=ok/);
-
-  const after = await json("/api/newsletter/issues/2027-01-01-avaus", { headers: { cookie } });
-  assert.equal(after.body.data.gated, true);
-  assert.equal(JSON.stringify(after.body).includes(FULL_BODY_MARK), false);
-
-  const oneClick = await fetch(`${baseUrl}/api/newsletter/unsubscribe?token=${encodeURIComponent(token!)}`, {
+  const headerPath = new URL(unsubUrl).pathname + new URL(unsubUrl).search;
+  const oneClick = await fetch(`${baseUrl}${headerPath}`, {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body: "List-Unsubscribe=One-Click",
   });
   assert.equal(oneClick.status, 200);
+
+  const after = await json("/api/newsletter/issues/2027-01-01-avaus", { headers: { cookie } });
+  assert.equal(after.body.data.gated, true);
+  assert.equal(JSON.stringify(after.body).includes(FULL_BODY_MARK), false);
 });
 
 test("test-send does not mark the issue as sent, and a real send is idempotent", async () => {

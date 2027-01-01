@@ -131,8 +131,9 @@ document.getElementById("cleanup").addEventListener("click", async () => {
 
 document.getElementById("delete-sub").addEventListener("click", async () => {
   const email = document.getElementById("delete-email").value;
+  if (!confirm("Poistetaanko tilaaja " + email + " kokonaan? Tätä ei voi perua.")) return;
   try {
-    const body = await api("/api/dashboard/newsletter/subscribers/delete", { method: "POST", body: JSON.stringify({ email }) });
+    const body = await api("/api/dashboard/newsletter/subscribers/delete", { method: "POST", body: JSON.stringify({ email, confirm: true }) });
     setBanner(body.deleted ? "Tilaaja poistettu." : "Osoitetta ei löytynyt.", true);
     await load();
   } catch (err) { setBanner(err.message, false); }

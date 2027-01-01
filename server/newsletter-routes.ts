@@ -1,5 +1,6 @@
 import type { Express, NextFunction, Request, RequestHandler, Response } from "express";
 import { createHash, timingSafeEqual } from "crypto";
+import fs from "fs";
 import path from "path";
 import { createRateLimiter } from "./contact";
 import {
@@ -29,7 +30,8 @@ import {
   type NewsletterDeps,
 } from "./newsletter";
 import { parseIssueMarkdown } from "./newsletter-markdown";
-import { normalizeEmail } from "./newsletter-db";
+import { newsletterSinkDir, normalizeEmail } from "./newsletter-db";
+import { syncResendAudience } from "./newsletter-email";
 
 function readCookie(req: Request): string | undefined {
   const value = req.cookies?.[SESSION_COOKIE];
@@ -111,13 +113,55 @@ function createKeyedRateLimiter(options: {
     }
     recent.push(t);
     hits.set(key, recent);
+    if (hits.size > 5000) {
+      hits.forEach((times, stored) => {
+        if (times.every((time) => t - time >= options.windowMs)) hits.delete(stored);
+      });
+    }
     next();
   };
+}
+
+function createGlobalRateLimiter(options: { windowMs: number; max: number }): RequestHandler {
+  let hits: number[] = [];
+  return (_req: Request, res: Response, next: NextFunction) => {
+    const t = Date.now();
+    hits = hits.filter((time) => t - time < options.windowMs);
+    if (hits.length >= options.max) {
+      return res.status(429).json({ success: false, message: "Too many requests, please try again later" });
+    }
+    hits.push(t);
+    next();
+  };
+}
+
+function deleteSinkMessagesFor(email: string): number {
+  const dir = newsletterSinkDir();
+  if (!fs.existsSync(dir)) return 0;
+  let removed = 0;
+  for (const name of fs.readdirSync(dir)) {
+    const filePath = path.join(dir, name);
+    if (!fs.statSync(filePath).isFile()) continue;
+    const text = fs.readFileSync(filePath, "utf8");
+    if (text.includes(email)) {
+      fs.unlinkSync(filePath);
+      removed += 1;
+    }
+  }
+  return removed;
 }
 
 export function registerNewsletterRoutes(app: Express, depsFactory: () => NewsletterDeps = createDefaultNewsletterDeps) {
   ensureNewsletterReady();
   cleanupUnconfirmedSignups();
+  const cleanupTimer = setInterval(() => {
+    try {
+      cleanupUnconfirmedSignups();
+    } catch (error) {
+      console.error("[newsletter] pending cleanup failed:", error);
+    }
+  }, 60 * 60 * 1000);
+  cleanupTimer.unref();
   if (process.env.NEWSLETTER_SEED_DEMO === "1") {
     seedDemoIssueIfEmpty();
   } else {
@@ -137,8 +181,8 @@ export function registerNewsletterRoutes(app: Express, depsFactory: () => Newsle
     max: process.env.NODE_ENV === "test" ? 1000 : 3,
     key: (req) => (typeof req.body?.email === "string" ? normalizeEmail(req.body.email) : null),
   });
-  const subscribeGlobal = createRateLimiter({ windowMs: 10 * 60 * 1000, max: process.env.NODE_ENV === "test" ? 5000 : 30 });
-  const loginGlobal = createRateLimiter({ windowMs: 10 * 60 * 1000, max: process.env.NODE_ENV === "test" ? 5000 : 30 });
+  const subscribeGlobal = createGlobalRateLimiter({ windowMs: 10 * 60 * 1000, max: process.env.NODE_ENV === "test" ? 5000 : 30 });
+  const loginGlobal = createGlobalRateLimiter({ windowMs: 10 * 60 * 1000, max: process.env.NODE_ENV === "test" ? 5000 : 30 });
 
   app.get("/dashboard/newsletter", (_req, res) => {
     res.sendFile(path.resolve(process.cwd(), "public-static", "dashboard", "newsletter.html"));
@@ -351,11 +395,18 @@ export function registerNewsletterRoutes(app: Express, depsFactory: () => Newsle
     return res.json({ success: true, deleted: cleanupUnconfirmedSignups() });
   });
 
-  app.post("/api/dashboard/newsletter/subscribers/delete", (req, res) => {
+  app.post("/api/dashboard/newsletter/subscribers/delete", async (req, res) => {
     if (!maybeNewsletterAdminToken(req, res)) return;
-    const email = typeof req.body?.email === "string" ? req.body.email : "";
+    if (req.body?.confirm !== true) {
+      return res.status(400).json({ success: false, message: "delete requires confirm: true" });
+    }
+    const email = typeof req.body?.email === "string" ? normalizeEmail(req.body.email) : "";
     const deleted = deleteSubscriberByEmail(email);
-    return res.json({ success: true, deleted });
+    const sinkRemoved = email ? deleteSinkMessagesFor(email) : 0;
+    if (deleted && email) {
+    await syncResendAudience({ email, action: "remove" });
+    }
+    return res.json({ success: true, deleted, sinkRemoved });
   });
 
   app.post("/api/dashboard/newsletter/issues/:slug/test-send", async (req, res) => {

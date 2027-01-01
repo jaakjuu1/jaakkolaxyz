@@ -23,7 +23,7 @@ service restarts. A runbook is a plan, not permission.
 | App directory | `/home/clawdbot/jaakkolaxyz` (git checkout of this repo, plus untracked runtime files) |
 | Service | `jaakkolaxyz.service` (systemd): `node dist/index.cjs`, `WorkingDirectory` = app directory, `EnvironmentFile` = `.env`, `PORT=5000`, `Restart=on-failure` |
 | Reverse proxy | Caddy: everything on `jaakkola.xyz` → `localhost:5000`; `/api/dashboard/*` and `/dashboard/*` additionally sit behind basic auth (the dashboard code is not in the running bundle, so those routes have nothing behind them) |
-| Runtime data, **not in git** | `.env`, `data/ateneum.db`, `data/dashboard.db`, `data/contact.db`, `data/newsletter.db` (SQLite, WAL mode), `releases/`, `backups/` |
+| Runtime data, **not in git** | `.env`, `data/ateneum.db`, `data/dashboard.db`, `data/contact.db`, `data/newsletter/newsletter.db` (SQLite, WAL mode), `releases/`, `backups/` |
 
 There is no CI/CD. Production is updated by copying built files over SSH. The
 server never builds from git itself.
