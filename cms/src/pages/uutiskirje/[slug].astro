@@ -8,7 +8,8 @@ import { requestPath } from "../../utils/request-path";
 Astro.response.headers.set("Cache-Control", "private, no-store");
 
 const slug = Astro.params.slug ?? "";
-const reserved = new Set(["vahvistettu", "peruttu"]);
+const reserved = new Set(["vahvistettu", "peruttu", "vahvista", "peru", "tietosuoja"]);
+Astro.response.headers.set("Referrer-Policy", "no-referrer");
 const cookie = Astro.request.headers.get("cookie");
 const issue = reserved.has(slug) ? null : await getNewsletterIssue(slug, cookie);
 const subscribed = await newsletterSession(cookie);

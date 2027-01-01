@@ -135,6 +135,7 @@ export default defineConfig({
 			proxy: {
 				"/api/contact": "http://localhost:5000",
 				"/api/newsletter": "http://localhost:5000",
+				"/api/dashboard/newsletter": "http://localhost:5000",
 			},
 		},
 	},

@@ -1,14 +1,18 @@
-import type { Express, Request, Response } from "express";
+import type { Express, NextFunction, Request, RequestHandler, Response } from "express";
+import { createHash, timingSafeEqual } from "crypto";
 import path from "path";
 import { createRateLimiter } from "./contact";
 import {
+  cleanupUnconfirmedSignups,
   confirmSubscriber,
   createDefaultNewsletterDeps,
+  deleteSubscriberByEmail,
   ensureNewsletterReady,
   getAdminIssue,
   ingestInbox,
   listAdminIssues,
   listPublishedIssues,
+  newsletterAdminStatus,
   publishIssue,
   redeemAccessToken,
   requestAccessLink,
@@ -25,6 +29,7 @@ import {
   type NewsletterDeps,
 } from "./newsletter";
 import { parseIssueMarkdown } from "./newsletter-markdown";
+import { normalizeEmail } from "./newsletter-db";
 
 function readCookie(req: Request): string | undefined {
   const value = req.cookies?.[SESSION_COOKIE];
@@ -47,19 +52,26 @@ function clearSessionCookie(res: Response) {
 
 function noStore(res: Response) {
   res.setHeader("Cache-Control", "private, no-store");
+  res.setHeader("Referrer-Policy", "no-referrer");
 }
 
-function maybeDashboardToken(req: Request, res: Response): boolean {
-  const expected = process.env.DASHBOARD_API_TOKEN?.trim();
+function safeEqual(got: string, expected: string): boolean {
+  const a = createHash("sha256").update(got).digest();
+  const b = createHash("sha256").update(expected).digest();
+  return timingSafeEqual(a, b);
+}
+
+function maybeNewsletterAdminToken(req: Request, res: Response): boolean {
+  const expected = process.env.NEWSLETTER_ADMIN_TOKEN?.trim();
   if (!expected) {
     if (process.env.NODE_ENV === "production") {
-      res.status(503).json({ error: "DASHBOARD_API_TOKEN is required for newsletter admin" });
+      res.status(503).json({ error: "NEWSLETTER_ADMIN_TOKEN is required for newsletter admin" });
       return false;
     }
     return true;
   }
-  const got = req.headers["x-dashboard-token"];
-  if (got !== expected) {
+  const got = String(req.headers["x-newsletter-admin-token"] ?? "");
+  if (!got || !safeEqual(got, expected)) {
     res.status(401).json({ error: "invalid token" });
     return false;
   }
@@ -72,7 +84,7 @@ function draftAuthorized(req: Request): boolean {
   const header = req.get("authorization") || "";
   const bearer = header.toLowerCase().startsWith("bearer ") ? header.slice(7).trim() : "";
   const alt = req.get("x-newsletter-draft-token")?.trim() || "";
-  return bearer === expected || alt === expected;
+  return (bearer !== "" && safeEqual(bearer, expected)) || (alt !== "" && safeEqual(alt, expected));
 }
 
 function safeNextPath(value: unknown): string {
@@ -82,8 +94,30 @@ function safeNextPath(value: unknown): string {
   return value;
 }
 
+function createKeyedRateLimiter(options: {
+  windowMs: number;
+  max: number;
+  key: (req: Request) => string | null;
+}): RequestHandler {
+  const hits = new Map<string, number[]>();
+  return (req: Request, res: Response, next: NextFunction) => {
+    const key = options.key(req);
+    if (!key) return next();
+    const t = Date.now();
+    const recent = (hits.get(key) ?? []).filter((time) => t - time < options.windowMs);
+    if (recent.length >= options.max) {
+      hits.set(key, recent);
+      return res.status(429).json({ success: false, message: "Too many requests, please try again later" });
+    }
+    recent.push(t);
+    hits.set(key, recent);
+    next();
+  };
+}
+
 export function registerNewsletterRoutes(app: Express, depsFactory: () => NewsletterDeps = createDefaultNewsletterDeps) {
   ensureNewsletterReady();
+  cleanupUnconfirmedSignups();
   if (process.env.NEWSLETTER_SEED_DEMO === "1") {
     seedDemoIssueIfEmpty();
   } else {
@@ -93,6 +127,18 @@ export function registerNewsletterRoutes(app: Express, depsFactory: () => Newsle
   const rateMax = process.env.NODE_ENV === "test" ? 1000 : 5;
   const subscribeLimit = createRateLimiter({ windowMs: 10 * 60 * 1000, max: rateMax });
   const loginLimit = createRateLimiter({ windowMs: 10 * 60 * 1000, max: rateMax });
+  const subscribeEmailLimit = createKeyedRateLimiter({
+    windowMs: 60 * 60 * 1000,
+    max: process.env.NODE_ENV === "test" ? 1000 : 3,
+    key: (req) => (typeof req.body?.email === "string" ? normalizeEmail(req.body.email) : null),
+  });
+  const loginEmailLimit = createKeyedRateLimiter({
+    windowMs: 60 * 60 * 1000,
+    max: process.env.NODE_ENV === "test" ? 1000 : 3,
+    key: (req) => (typeof req.body?.email === "string" ? normalizeEmail(req.body.email) : null),
+  });
+  const subscribeGlobal = createRateLimiter({ windowMs: 10 * 60 * 1000, max: process.env.NODE_ENV === "test" ? 5000 : 30 });
+  const loginGlobal = createRateLimiter({ windowMs: 10 * 60 * 1000, max: process.env.NODE_ENV === "test" ? 5000 : 30 });
 
   app.get("/dashboard/newsletter", (_req, res) => {
     res.sendFile(path.resolve(process.cwd(), "public-static", "dashboard", "newsletter.html"));
@@ -101,7 +147,7 @@ export function registerNewsletterRoutes(app: Express, depsFactory: () => Newsle
     res.redirect(302, "/dashboard/newsletter");
   });
 
-  app.post("/api/newsletter/subscribe", subscribeLimit, async (req, res) => {
+  app.post("/api/newsletter/subscribe", subscribeLimit, subscribeGlobal, subscribeEmailLimit, async (req, res) => {
     noStore(res);
     const parsed = subscribeInputSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
@@ -120,7 +166,7 @@ export function registerNewsletterRoutes(app: Express, depsFactory: () => Newsle
     }
   });
 
-  app.post("/api/newsletter/login", loginLimit, async (req, res) => {
+  app.post("/api/newsletter/login", loginLimit, loginGlobal, loginEmailLimit, async (req, res) => {
     noStore(res);
     const email = typeof req.body?.email === "string" ? req.body.email : "";
     try {
@@ -171,11 +217,19 @@ export function registerNewsletterRoutes(app: Express, depsFactory: () => Newsle
     }
   });
 
-  app.get("/api/newsletter/confirm", async (req, res) => {
+  app.get("/api/newsletter/confirm", (req, res) => {
+    noStore(res);
+    const token = typeof req.query.token === "string" ? req.query.token : "";
+    const publicUrl = process.env.NEWSLETTER_PUBLIC_URL?.replace(/\/$/, "") || "";
+    return res.redirect(302, `${publicUrl}/uutiskirje/vahvista?token=${encodeURIComponent(token)}`);
+  });
+
+  app.post("/api/newsletter/confirm", async (req, res) => {
     noStore(res);
     try {
       const deps = depsFactory();
-      const result = await confirmSubscriber(deps, req.query.token);
+      const token = req.body?.token ?? req.query.token;
+      const result = await confirmSubscriber(deps, token);
       if (!result.ok) {
         return res.redirect(302, `${deps.publicUrl}/uutiskirje/vahvistettu?tila=virhe`);
       }
@@ -202,14 +256,22 @@ export function registerNewsletterRoutes(app: Express, depsFactory: () => Newsle
     }
   });
 
-  const handleUnsubscribe = async (req: Request, res: Response) => {
+  app.get("/api/newsletter/unsubscribe", (req, res) => {
+    noStore(res);
+    const token = typeof req.query.token === "string" ? req.query.token : "";
+    const publicUrl = process.env.NEWSLETTER_PUBLIC_URL?.replace(/\/$/, "") || "";
+    return res.redirect(302, `${publicUrl}/uutiskirje/peru?token=${encodeURIComponent(token)}`);
+  });
+
+  app.post("/api/newsletter/unsubscribe", async (req, res) => {
     noStore(res);
     try {
       const deps = depsFactory();
       const token = req.query.token ?? req.body?.token;
       const result = await unsubscribeByToken(deps, token);
       clearSessionCookie(res);
-      const wantsHtml = req.method === "GET" || (req.get("accept") || "").includes("text/html");
+      const oneClick = req.body?.["List-Unsubscribe"] === "One-Click" || req.body?.listUnsubscribe === "One-Click";
+      const wantsHtml = !oneClick && ((req.get("accept") || "").includes("text/html") || typeof req.body?.token === "string");
       if (!result.ok) {
         if (wantsHtml) return res.redirect(302, `${deps.publicUrl}/uutiskirje/peruttu?tila=virhe`);
         return res.status(400).json({ success: false });
@@ -219,10 +281,7 @@ export function registerNewsletterRoutes(app: Express, depsFactory: () => Newsle
     } catch {
       return res.status(500).json({ success: false });
     }
-  };
-
-  app.get("/api/newsletter/unsubscribe", handleUnsubscribe);
-  app.post("/api/newsletter/unsubscribe", handleUnsubscribe);
+  });
 
   app.post("/api/newsletter/drafts", (req, res) => {
     noStore(res);
@@ -255,14 +314,20 @@ export function registerNewsletterRoutes(app: Express, depsFactory: () => Newsle
     }
   });
 
+  app.get("/api/dashboard/newsletter/status", (req, res) => {
+    if (!maybeNewsletterAdminToken(req, res)) return;
+    noStore(res);
+    return res.json({ success: true, data: newsletterAdminStatus() });
+  });
+
   app.get("/api/dashboard/newsletter/issues", (req, res) => {
-    if (!maybeDashboardToken(req, res)) return;
+    if (!maybeNewsletterAdminToken(req, res)) return;
     noStore(res);
     return res.json({ success: true, data: listAdminIssues() });
   });
 
   app.get("/api/dashboard/newsletter/issues/:slug", (req, res) => {
-    if (!maybeDashboardToken(req, res)) return;
+    if (!maybeNewsletterAdminToken(req, res)) return;
     noStore(res);
     const issue = getAdminIssue(req.params.slug);
     if (!issue) return res.status(404).json({ success: false, message: "not found" });
@@ -270,19 +335,31 @@ export function registerNewsletterRoutes(app: Express, depsFactory: () => Newsle
   });
 
   app.post("/api/dashboard/newsletter/issues/:slug/publish", (req, res) => {
-    if (!maybeDashboardToken(req, res)) return;
+    if (!maybeNewsletterAdminToken(req, res)) return;
     const result = publishIssue(req.params.slug);
     if (!result.ok) return res.status(404).json({ success: false, message: result.reason });
     return res.json({ success: true });
   });
 
   app.post("/api/dashboard/newsletter/ingest", (req, res) => {
-    if (!maybeDashboardToken(req, res)) return;
+    if (!maybeNewsletterAdminToken(req, res)) return;
     return res.json({ success: true, data: ingestInbox() });
   });
 
+  app.post("/api/dashboard/newsletter/cleanup", (req, res) => {
+    if (!maybeNewsletterAdminToken(req, res)) return;
+    return res.json({ success: true, deleted: cleanupUnconfirmedSignups() });
+  });
+
+  app.post("/api/dashboard/newsletter/subscribers/delete", (req, res) => {
+    if (!maybeNewsletterAdminToken(req, res)) return;
+    const email = typeof req.body?.email === "string" ? req.body.email : "";
+    const deleted = deleteSubscriberByEmail(email);
+    return res.json({ success: true, deleted });
+  });
+
   app.post("/api/dashboard/newsletter/issues/:slug/test-send", async (req, res) => {
-    if (!maybeDashboardToken(req, res)) return;
+    if (!maybeNewsletterAdminToken(req, res)) return;
     const email = typeof req.body?.email === "string" ? req.body.email : "";
     try {
       const deps = depsFactory();
@@ -295,7 +372,7 @@ export function registerNewsletterRoutes(app: Express, depsFactory: () => Newsle
   });
 
   app.post("/api/dashboard/newsletter/issues/:slug/send", async (req, res) => {
-    if (!maybeDashboardToken(req, res)) return;
+    if (!maybeNewsletterAdminToken(req, res)) return;
     if (req.body?.confirm !== true) {
       return res.status(400).json({ success: false, message: "send requires confirm: true" });
     }
@@ -314,7 +391,7 @@ export function registerNewsletterRoutes(app: Express, depsFactory: () => Newsle
   });
 
   app.get("/api/dashboard/newsletter/sink", async (req, res) => {
-    if (!maybeDashboardToken(req, res)) return;
+    if (!maybeNewsletterAdminToken(req, res)) return;
     noStore(res);
     if (process.env.NEWSLETTER_EMAIL_MODE === "resend") {
       return res.status(404).json({ success: false, message: "sink is off" });

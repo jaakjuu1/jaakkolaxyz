@@ -1,8 +1,8 @@
-import fs from "fs";
 import path from "path";
 import { Resend } from "resend";
 import { escapeHtml } from "./contact";
-import { newsletterSinkDir } from "./newsletter-db";
+import { ensurePrivateDir, newsletterSinkDir, writePrivateFile } from "./newsletter-db";
+import { createHash } from "crypto";
 
 export interface NewsletterEmail {
   from: string;
@@ -37,17 +37,21 @@ export function emailMode(env: NodeJS.ProcessEnv = process.env): "sink" | "resen
   return "sink";
 }
 
+/** Resend idempotency keys must stay within 256 characters. */
+export function hashIdempotencyKey(raw: string): string {
+  return createHash("sha256").update(raw).digest("hex");
+}
+
 function writeSink(email: NewsletterEmail, dir: string): string {
-  fs.mkdirSync(dir, { recursive: true });
+  ensurePrivateDir(dir);
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-  const safeTo = email.to.replace(/[^a-z0-9@._+-]/gi, "_");
-  const base = `${stamp}_${safeTo}`;
+  const base = `${stamp}_${createHash("sha256").update(email.to).digest("hex").slice(0, 12)}`;
   const record = {
     ...email,
     sunkAt: new Date().toISOString(),
   };
-  fs.writeFileSync(path.join(dir, `${base}.json`), JSON.stringify(record, null, 2));
-  fs.writeFileSync(
+  writePrivateFile(path.join(dir, `${base}.json`), JSON.stringify(record, null, 2));
+  writePrivateFile(
     path.join(dir, `${base}.html`),
     `<!doctype html><meta charset="utf-8"><title>${escapeHtml(email.subject)}</title>
      <p><strong>From:</strong> ${escapeHtml(email.from)}<br>
@@ -55,7 +59,7 @@ function writeSink(email: NewsletterEmail, dir: string): string {
      <strong>Subject:</strong> ${escapeHtml(email.subject)}</p>
      <hr>${email.html}`,
   );
-  console.log(`[newsletter] sink wrote ${base}.html to=${email.to} subject=${email.subject}`);
+  console.log(`[newsletter] sink wrote ${base}.html subject=${email.subject}`);
   return `sink_${base}`;
 }
 
@@ -83,7 +87,7 @@ export function createResendMailer(apiKey: string): NewsletterMailer {
           text: email.text,
           headers: email.headers,
         },
-        email.idempotencyKey ? { idempotencyKey: email.idempotencyKey } : undefined,
+        email.idempotencyKey ? { idempotencyKey: hashIdempotencyKey(email.idempotencyKey) } : undefined,
       );
       if (error) throw new Error(`${error.name}: ${error.message}`);
       return { id: data?.id ?? "unknown" };
@@ -101,7 +105,7 @@ export function createResendMailer(apiKey: string): NewsletterMailer {
             text: email.text,
             headers: email.headers,
           })),
-          idempotencyKey ? { idempotencyKey: `${idempotencyKey}-${i}` } : undefined,
+          idempotencyKey ? { idempotencyKey: hashIdempotencyKey(`${idempotencyKey}-${i}`) } : undefined,
         );
         if (error) throw new Error(`${error.name}: ${error.message}`);
         for (const row of data?.data ?? []) ids.push(row.id);

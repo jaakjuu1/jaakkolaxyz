@@ -53,7 +53,10 @@ export function log(message: string, source = "express") {
 app.use((req, res, next) => {
   const start = Date.now();
   const path = req.path;
-  const mayLogResponseBody = !path.startsWith("/api/ateneum");
+  const mayLogResponseBody =
+    !path.startsWith("/api/ateneum") &&
+    !path.startsWith("/api/newsletter") &&
+    !path.startsWith("/api/dashboard/newsletter");
   let capturedJsonResponse: Record<string, any> | undefined = undefined;
 
   const originalResJson = res.json;

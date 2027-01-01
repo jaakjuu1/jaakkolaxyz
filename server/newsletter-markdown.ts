@@ -1,5 +1,6 @@
 import { Marked } from "marked";
 import matter from "gray-matter";
+import sanitizeHtml from "sanitize-html";
 
 const marked = new Marked({ gfm: true, breaks: false });
 
@@ -18,13 +19,45 @@ export function isIssueSlug(slug: unknown): slug is string {
   return typeof slug === "string" && ISSUE_SLUG.test(slug);
 }
 
-/** Strip tags that can execute script. Issue markdown is admin/agent authored. */
+const ALLOWED_TAGS = [
+  "p",
+  "br",
+  "hr",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "blockquote",
+  "ul",
+  "ol",
+  "li",
+  "strong",
+  "em",
+  "b",
+  "i",
+  "code",
+  "pre",
+  "a",
+  "img",
+];
+
+/** Allowlist sanitizer. Raw HTML in markdown is stripped down to safe tags. */
 export function sanitizeIssueHtml(html: string): string {
-  return html
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "")
-    .replace(/<iframe\b[^>]*>[\s\S]*?<\/iframe>/gi, "")
-    .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, "")
-    .replace(/javascript:/gi, "");
+  return sanitizeHtml(html, {
+    allowedTags: ALLOWED_TAGS,
+    allowedAttributes: {
+      a: ["href", "title", "rel"],
+      img: ["src", "alt", "title"],
+    },
+    allowedSchemes: ["http", "https", "mailto"],
+    allowedSchemesByTag: {
+      img: ["http", "https"],
+    },
+    allowProtocolRelative: false,
+    transformTags: {
+      a: sanitizeHtml.simpleTransform("a", { rel: "noopener noreferrer" }),
+    },
+  });
 }
 
 export function renderIssueHtml(markdown: string): string {

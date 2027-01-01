@@ -1,6 +1,7 @@
 /**
  * Server-side fetch of the newsletter API on Express (port 5000).
  * The CMS never stores issue bodies; the API decides whether html is included.
+ * Only the nl_session cookie is forwarded.
  */
 
 export interface PublicIssue {
@@ -19,11 +20,24 @@ function apiOrigin(): string {
 	return (process.env.NEWSLETTER_API_ORIGIN || "http://127.0.0.1:5000").replace(/\/$/, "");
 }
 
+export function newsletterSessionCookie(cookieHeader: string | null): string | null {
+	if (!cookieHeader) return null;
+	for (const part of cookieHeader.split(";")) {
+		const trimmed = part.trim();
+		if (trimmed.startsWith("nl_session=")) return trimmed;
+	}
+	return null;
+}
+
 async function apiGet<T>(path: string, cookieHeader: string | null): Promise<T | null> {
 	const headers: Record<string, string> = { accept: "application/json" };
-	if (cookieHeader) headers.cookie = cookieHeader;
+	const session = newsletterSessionCookie(cookieHeader);
+	if (session) headers.cookie = session;
 	try {
-		const res = await fetch(`${apiOrigin()}${path}`, { headers });
+		const res = await fetch(`${apiOrigin()}${path}`, {
+			headers,
+			signal: AbortSignal.timeout(4000),
+		});
 		if (res.status === 404) return null;
 		if (!res.ok) return null;
 		return (await res.json()) as T;

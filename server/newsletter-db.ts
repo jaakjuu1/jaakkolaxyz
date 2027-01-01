@@ -29,13 +29,39 @@ export function openNewsletterDb(dbPath = newsletterDbPath()) {
     sqlite = null;
     db = null;
   }
-  fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  ensurePrivateDir(path.dirname(dbPath));
   sqlite = new Database(dbPath);
   sqlite.pragma("journal_mode = WAL");
   sqlite.pragma("foreign_keys = ON");
+  chmodPrivateFile(dbPath);
+  chmodPrivateFile(`${dbPath}-wal`);
+  chmodPrivateFile(`${dbPath}-shm`);
   db = drizzle(sqlite, { schema });
   openedPath = dbPath;
   return { sqlite, db };
+}
+
+export function ensurePrivateDir(dir: string): void {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  try {
+    fs.chmodSync(dir, 0o700);
+  } catch {
+    // Directory may be on a filesystem that ignores chmod.
+  }
+}
+
+export function chmodPrivateFile(filePath: string): void {
+  try {
+    if (fs.existsSync(filePath)) fs.chmodSync(filePath, 0o600);
+  } catch {
+    // Ignore chmod failures on exotic filesystems; the write still happened.
+  }
+}
+
+export function writePrivateFile(filePath: string, contents: string): void {
+  ensurePrivateDir(path.dirname(filePath));
+  fs.writeFileSync(filePath, contents, { mode: 0o600 });
+  chmodPrivateFile(filePath);
 }
 
 export function closeNewsletterDb() {
@@ -121,7 +147,16 @@ export function initNewsletterSchema(dbPath = newsletterDbPath()): void {
   if (!columns.has("unsub_generation")) {
     raw.exec("ALTER TABLE newsletter_subscribers ADD COLUMN unsub_generation INTEGER NOT NULL DEFAULT 0");
   }
+  if (!columns.has("consent_text_version")) {
+    raw.exec("ALTER TABLE newsletter_subscribers ADD COLUMN consent_text_version TEXT");
+  }
+  chmodPrivateFile(dbPath);
+  chmodPrivateFile(`${dbPath}-wal`);
+  chmodPrivateFile(`${dbPath}-shm`);
 }
+
+export const CONSENT_TEXT_VERSION = "peliviikko-consent-v1";
+export const PENDING_SIGNUP_TTL_SECONDS = 7 * 24 * 60 * 60;
 
 export function nowSeconds(nowMs = Date.now()): number {
   return Math.floor(nowMs / 1000);

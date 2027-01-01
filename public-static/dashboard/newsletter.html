@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <title>Peliviikko — hallinta</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
 <style>
   :root { --bg:#f6f6f4; --card:#fff; --ink:#1a1a1a; --muted:#6b6b6b; --rule:#e3e3df; --accent:#0a6e3a; }
   * { box-sizing: border-box; }
@@ -18,7 +19,6 @@
   input[type=email] { width: min(100%, 22rem); padding:.4rem .55rem; font:inherit; }
   .row { display:flex; flex-wrap:wrap; gap:.6rem; align-items:center; margin-top:.75rem; }
   .preview { border-top:1px solid var(--rule); margin-top:1rem; padding-top:1rem; }
-  .preview h2 { font-size:1.2rem; }
   .status { font-size:.85rem; }
   .ok { color: var(--accent); }
   .err { color: #c0392b; }
@@ -30,8 +30,12 @@
   <p class="muted"><a href="/dashboard/">← Dashboard</a></p>
   <h1>Peliviikko</h1>
   <p class="muted">Esikatsele numero, lähetä testi yhteen osoitteeseen, julkaise, ja lähetä vasta erillisellä vahvistuksella. Automaattista lähetystä ei ole.</p>
+  <p id="mode" class="muted"></p>
   <div class="row">
     <button type="button" id="ingest" class="secondary">Tuo kansion luonnokset</button>
+    <button type="button" id="cleanup" class="secondary">Siivoa vanhat vahvistamattomat</button>
+    <input type="email" id="delete-email" placeholder="poista@osoite.fi">
+    <button type="button" id="delete-sub" class="secondary">Poista tilaaja</button>
     <span id="banner" class="status"></span>
   </div>
   <div id="list"></div>
@@ -39,6 +43,8 @@
 <script>
 const banner = document.getElementById("banner");
 const list = document.getElementById("list");
+const modeEl = document.getElementById("mode");
+let adminStatus = { emailMode: "sink", confirmedCount: 0, canSend: false };
 
 function setBanner(text, ok) {
   banner.textContent = text;
@@ -48,8 +54,8 @@ function setBanner(text, ok) {
 function adminHeaders() {
   const headers = { "content-type": "application/json" };
   try {
-    const token = sessionStorage.getItem("dashboardToken");
-    if (token) headers["x-dashboard-token"] = token;
+    const token = sessionStorage.getItem("newsletterAdminToken");
+    if (token) headers["x-newsletter-admin-token"] = token;
   } catch (e) {}
   return headers;
 }
@@ -57,9 +63,9 @@ function adminHeaders() {
 async function api(path, options) {
   const res = await fetch(path, { credentials: "same-origin", headers: adminHeaders(), ...options });
   if (res.status === 401) {
-    const token = prompt("Dashboard API token (DASHBOARD_API_TOKEN):");
+    const token = prompt("Newsletter admin token (NEWSLETTER_ADMIN_TOKEN):");
     if (token) {
-      try { sessionStorage.setItem("dashboardToken", token); } catch (e) {}
+      try { sessionStorage.setItem("newsletterAdminToken", token); } catch (e) {}
       return api(path, options);
     }
   }
@@ -75,6 +81,10 @@ function sendLabel(issue) {
 }
 
 async function load() {
+  const status = await api("/api/dashboard/newsletter/status");
+  adminStatus = status.data;
+  modeEl.textContent = "Tila: " + adminStatus.emailMode + " · vahvistettuja tilaajia: " + adminStatus.confirmedCount +
+    (adminStatus.canSend ? "" : " · lopullinen lähetys on estetty (sink-tila tai ei tilaajia)");
   const body = await api("/api/dashboard/newsletter/issues");
   list.innerHTML = "";
   if (!body.data.length) {
@@ -84,6 +94,7 @@ async function load() {
   for (const issue of body.data) {
     const card = document.createElement("div");
     card.className = "card";
+    const sendDisabled = issue.status !== "published" || (issue.send && issue.send.status === "sent") || !adminStatus.canSend;
     card.innerHTML = `
       <strong>${escapeHtml(issue.title)}</strong>
       <div class="muted">${escapeHtml(issue.date)} · ${escapeHtml(issue.slug)} · ${escapeHtml(issue.status)} · ${escapeHtml(sendLabel(issue))}</div>
@@ -93,7 +104,7 @@ async function load() {
         <button type="button" data-publish="${issue.slug}" class="secondary" ${issue.status === "published" ? "disabled" : ""}>Julkaise sivulle</button>
         <input type="email" data-test-email="${issue.slug}" placeholder="testi@osoite.fi">
         <button type="button" data-test="${issue.slug}" class="secondary">Testilähetys</button>
-        <button type="button" data-send="${issue.slug}" ${issue.status !== "published" || (issue.send && issue.send.status === "sent") ? "disabled" : ""}>Lähetä tilaajille</button>
+        <button type="button" data-send="${issue.slug}" ${sendDisabled ? "disabled" : ""}>Lähetä tilaajille</button>
       </div>`;
     list.appendChild(card);
   }
@@ -111,6 +122,22 @@ document.getElementById("ingest").addEventListener("click", async () => {
   } catch (err) { setBanner(err.message, false); }
 });
 
+document.getElementById("cleanup").addEventListener("click", async () => {
+  try {
+    const body = await api("/api/dashboard/newsletter/cleanup", { method: "POST", body: "{}" });
+    setBanner("Poistettu vahvistamattomia: " + body.deleted, true);
+  } catch (err) { setBanner(err.message, false); }
+});
+
+document.getElementById("delete-sub").addEventListener("click", async () => {
+  const email = document.getElementById("delete-email").value;
+  try {
+    const body = await api("/api/dashboard/newsletter/subscribers/delete", { method: "POST", body: JSON.stringify({ email }) });
+    setBanner(body.deleted ? "Tilaaja poistettu." : "Osoitetta ei löytynyt.", true);
+    await load();
+  } catch (err) { setBanner(err.message, false); }
+});
+
 list.addEventListener("click", async (event) => {
   const t = event.target;
   if (!(t instanceof HTMLElement)) return;
@@ -124,9 +151,13 @@ list.addEventListener("click", async (event) => {
       const input = list.querySelector('[data-test-email="' + t.dataset.test + '"]');
       const email = input && "value" in input ? input.value : "";
       await api("/api/dashboard/newsletter/issues/" + t.dataset.test + "/test-send", { method: "POST", body: JSON.stringify({ email }) });
-      setBanner("Testilähetys tehty osoitteeseen " + email + ". Numeroa ei merkitty lähetetyksi.", true);
+      setBanner("Testilähetys tehty. Numeroa ei merkitty lähetetyksi.", true);
     }
     if (t.dataset.send) {
+      if (!adminStatus.canSend) {
+        setBanner("Lopullinen lähetys on estetty tässä tilassa.", false);
+        return;
+      }
       if (!confirm("Lähetetäänkö tämä numero kaikille vahvistetuille tilaajille? Toista lähetystä ei tehdä.")) return;
       const body = await api("/api/dashboard/newsletter/issues/" + t.dataset.send + "/send", { method: "POST", body: JSON.stringify({ confirm: true }) });
       setBanner(body.alreadySent ? "Numero oli jo lähetetty. Uutta lähetystä ei tehty." : ("Lähetetty " + body.recipientCount + " tilaajalle."), true);

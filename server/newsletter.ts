@@ -3,13 +3,17 @@ import fs from "fs";
 import path from "path";
 import { z } from "zod";
 import {
+  CONSENT_TEXT_VERSION,
+  ensurePrivateDir,
   initNewsletterSchema,
   newNewsletterId,
   newsletterInboxDir,
   normalizeEmail,
   nowSeconds,
   openNewsletterDb,
+  PENDING_SIGNUP_TTL_SECONDS,
 } from "./newsletter-db";
+import { emailMode } from "./newsletter-email";
 import {
   buildAccessEmail,
   buildConfirmEmail,
@@ -67,6 +71,7 @@ interface SubscriberRow {
   unsubscribed_at: number | null;
   confirm_nonce: string | null;
   unsub_generation: number;
+  consent_text_version: string | null;
 }
 
 interface IssueRow {
@@ -124,8 +129,12 @@ function issueToken(
     exp: Math.floor(now / 1000) + TOKEN_TTL_SECONDS[purpose],
     n: extraNonce ?? nonce(),
   };
-  if (purpose === "unsubscribe") {
+  if (purpose === "unsubscribe" || purpose === "session") {
     payload.g = subscriber.unsub_generation ?? 0;
+  }
+  if (purpose === "unsubscribe") {
+    payload.n = `unsub-${subscriber.id}-${payload.g}`;
+    payload.exp = Math.floor(now / 1000) + TOKEN_TTL_SECONDS.unsubscribe;
   }
   return signToken(deps.secret, payload);
 }
@@ -178,6 +187,7 @@ export function sessionSubscriber(deps: NewsletterDeps, cookie: unknown): Subscr
   const row = getSubscriberById(payload.sid);
   if (!row || row.email !== payload.email) return null;
   if (row.status !== "confirmed") return null;
+  if ((payload.g ?? 0) !== (row.unsub_generation ?? 0)) return null;
   return row;
 }
 
@@ -216,24 +226,24 @@ export async function requestSubscribe(
     raw()
       .prepare(
         `INSERT INTO newsletter_subscribers
-         (id, email, status, consent_requested_at, confirm_nonce, created_at, updated_at)
-         VALUES (?, ?, 'pending', ?, ?, ?, ?)`,
+         (id, email, status, consent_requested_at, confirm_nonce, consent_text_version, created_at, updated_at)
+         VALUES (?, ?, 'pending', ?, ?, ?, ?, ?)`,
       )
-      .run(id, email, ts, confirmNonce, ts, ts);
+      .run(id, email, ts, confirmNonce, CONSENT_TEXT_VERSION, ts, ts);
     row = getSubscriberById(id)!;
   } else {
     raw()
       .prepare(
         `UPDATE newsletter_subscribers
          SET status = 'pending', consent_requested_at = ?, unsubscribed_at = NULL,
-             confirm_nonce = ?, updated_at = ?
+             confirm_nonce = ?, consent_text_version = ?, updated_at = ?
          WHERE id = ?`,
       )
-      .run(ts, confirmNonce, ts, row.id);
+      .run(ts, confirmNonce, CONSENT_TEXT_VERSION, ts, row.id);
     row = getSubscriberById(row.id)!;
   }
   const token = issueToken(deps, "confirm", row, confirmNonce);
-  const confirmUrl = `${deps.publicUrl}/api/newsletter/confirm?token=${encodeURIComponent(token)}`;
+  const confirmUrl = `${deps.publicUrl}/uutiskirje/vahvista?token=${encodeURIComponent(token)}`;
   await deps.mailer.send({
     ...buildConfirmEmail({ from: deps.from, to: email, confirmUrl }),
     idempotencyKey: `nl-confirm-${row.id}-${confirmNonce}`,
@@ -257,12 +267,14 @@ export async function confirmSubscriber(
     .prepare(
       `UPDATE newsletter_subscribers
        SET status = 'confirmed', consent_confirmed_at = ?, unsubscribed_at = NULL,
-           confirm_nonce = NULL, unsub_generation = unsub_generation + 1, updated_at = ?
+           confirm_nonce = NULL, consent_text_version = COALESCE(consent_text_version, ?),
+           unsub_generation = unsub_generation + 1, updated_at = ?
        WHERE id = ?`,
     )
-    .run(ts, ts, row.id);
+    .run(ts, CONSENT_TEXT_VERSION, ts, row.id);
   await syncResendAudience({ env: deps.env, email: row.email, action: "add", log: deps.log });
-  const session = issueToken(deps, "session", row);
+  const confirmed = getSubscriberById(row.id)!;
+  const session = issueToken(deps, "session", confirmed);
   return {
     ok: true,
     session,
@@ -278,7 +290,7 @@ export async function requestAccessLink(deps: NewsletterDeps, emailRaw: string):
   const accessUrl = `${deps.publicUrl}/api/newsletter/access?token=${encodeURIComponent(token)}`;
   await deps.mailer.send({
     ...buildAccessEmail({ from: deps.from, to: email, accessUrl }),
-    idempotencyKey: `nl-access-${row.id}-${Math.floor(clock(deps) / 60000)}`,
+    idempotencyKey: `nl-access-${row.id}-${nonce()}`,
   });
 }
 
@@ -325,16 +337,11 @@ export function unsubscribeUrlFor(
   subscriber: { id: string; email: string; unsub_generation?: number | null },
 ): string {
   const token = issueToken(deps, "unsubscribe", subscriber);
-  return `${deps.publicUrl}/api/newsletter/unsubscribe?token=${encodeURIComponent(token)}`;
+  return `${deps.publicUrl}/uutiskirje/peru?token=${encodeURIComponent(token)}`;
 }
 
-export function accessUrlForIssue(
-  deps: NewsletterDeps,
-  subscriber: { id: string; email: string },
-  slug: string,
-): string {
-  const token = issueToken(deps, "access", subscriber);
-  return `${deps.publicUrl}/api/newsletter/access?token=${encodeURIComponent(token)}&next=${encodeURIComponent(`/uutiskirje/${slug}`)}`;
+export function issueReadUrl(deps: NewsletterDeps, slug: string): string {
+  return `${deps.publicUrl}/uutiskirje/${slug}`;
 }
 
 export interface DraftInput {
@@ -379,9 +386,9 @@ export function upsertDraft(input: DraftInput): { id: string; slug: string; crea
 }
 
 export function ingestInbox(inboxDir = newsletterInboxDir()): Array<{ file: string; slug?: string; error?: string }> {
-  fs.mkdirSync(inboxDir, { recursive: true });
+  ensurePrivateDir(inboxDir);
   const processed = path.join(inboxDir, "processed");
-  fs.mkdirSync(processed, { recursive: true });
+  ensurePrivateDir(processed);
   const results: Array<{ file: string; slug?: string; error?: string }> = [];
   for (const name of fs.readdirSync(inboxDir)) {
     if (!name.endsWith(".md") || name.startsWith(".")) continue;
@@ -469,7 +476,7 @@ function issueEmailFor(deps: NewsletterDeps, issue: IssueRow, subscriber: Subscr
     to: subscriber.email,
     title: issue.title,
     teaser: issue.teaser,
-    readUrl: accessUrlForIssue(deps, subscriber, issue.slug),
+    readUrl: issueReadUrl(deps, issue.slug),
     unsubscribeUrl: unsubscribeUrlFor(deps, subscriber),
   });
 }
@@ -488,10 +495,7 @@ export async function testSendIssue(
     existing && existing.status === "confirmed"
       ? unsubscribeUrlFor(deps, existing)
       : `${deps.publicUrl}/uutiskirje`;
-  const readUrl =
-    existing && existing.status === "confirmed"
-      ? accessUrlForIssue(deps, existing, issue.slug)
-      : `${deps.publicUrl}/uutiskirje/${issue.slug}`;
+  const readUrl = issueReadUrl(deps, issue.slug);
   const message = buildIssueEmail({
     from: deps.from,
     to: email,
@@ -515,6 +519,12 @@ export async function sendIssue(
   const issue = raw().prepare("SELECT * FROM newsletter_issues WHERE slug = ?").get(slug) as IssueRow | undefined;
   if (!issue) return { ok: false, reason: "not_found", status: 404 };
   if (issue.status !== "published") return { ok: false, reason: "not_published", status: 409 };
+  if (emailMode(deps.env ?? process.env) !== "resend") {
+    return { ok: false, reason: "sink_mode", status: 409 };
+  }
+  if (confirmedSubscribers().length === 0) {
+    return { ok: false, reason: "no_subscribers", status: 409 };
+  }
 
   const db = raw();
   const STALE_SENDING_SECONDS = 10 * 60;
@@ -560,6 +570,13 @@ export async function sendIssue(
 
   try {
     const subscribers = confirmedSubscribers();
+    const confirmedIds = new Set(subscribers.map((sub) => sub.id));
+    db.prepare(
+      `UPDATE newsletter_deliveries SET provider_id = 'skipped'
+       WHERE issue_id = ? AND kind = 'issue' AND (provider_id IS NULL OR provider_id = 'queued')
+         AND subscriber_id NOT IN (SELECT id FROM newsletter_subscribers WHERE status = 'confirmed')`,
+    ).run(issue.id);
+
     const insertQueued = db.prepare(
       `INSERT OR IGNORE INTO newsletter_deliveries (issue_id, subscriber_id, kind, sent_at, provider_id)
        VALUES (?, ?, 'issue', ?, 'queued')`,
@@ -576,44 +593,40 @@ export async function sendIssue(
       return !row || row.provider_id === "queued" || row.provider_id === null;
     });
 
-    for (let i = 0; i < pending.length; i += 100) {
-      const chunk = pending.slice(i, i + 100);
-      const emails = chunk.map((sub) => ({
+    for (const sub of pending) {
+      const result = await deps.mailer.send({
         ...issueEmailFor(deps, issue, sub),
         idempotencyKey: `nl-issue-${issue.id}-${sub.id}`,
-      }));
-      const chunkKey = `nl-issue-${issue.id}-${chunk
-        .map((sub) => sub.id)
-        .sort()
-        .join(",")}`;
-      const result = await deps.mailer.sendBatch(emails, chunkKey);
-      const ts = nowSeconds(clock(deps));
-      const ack = db.prepare(
+      });
+      db.prepare(
         `UPDATE newsletter_deliveries SET sent_at = ?, provider_id = ?
          WHERE issue_id = ? AND subscriber_id = ? AND kind = 'issue'`,
-      );
-      chunk.forEach((sub, idx) => {
-        ack.run(ts, result.ids[idx] ?? "acked", issue.id, sub.id);
-      });
+      ).run(nowSeconds(clock(deps)), result.id, issue.id, sub.id);
     }
 
     const recipientCount = (
       db
         .prepare(
-          "SELECT COUNT(*) AS n FROM newsletter_deliveries WHERE issue_id = ? AND kind = 'issue' AND provider_id IS NOT NULL AND provider_id != 'queued'",
+          `SELECT COUNT(*) AS n FROM newsletter_deliveries
+           WHERE issue_id = ? AND kind = 'issue' AND provider_id IS NOT NULL
+             AND provider_id != 'queued' AND provider_id != 'skipped'`,
         )
         .get(issue.id) as { n: number }
     ).n;
     const stillQueued = (
       db
         .prepare(
-          "SELECT COUNT(*) AS n FROM newsletter_deliveries WHERE issue_id = ? AND kind = 'issue' AND (provider_id IS NULL OR provider_id = 'queued')",
+          `SELECT COUNT(*) AS n FROM newsletter_deliveries d
+           JOIN newsletter_subscribers s ON s.id = d.subscriber_id
+           WHERE d.issue_id = ? AND d.kind = 'issue' AND s.status = 'confirmed'
+             AND (d.provider_id IS NULL OR d.provider_id = 'queued')`,
         )
         .get(issue.id) as { n: number }
     ).n;
     if (stillQueued > 0) {
       throw new Error(`send incomplete: ${stillQueued} recipients still queued`);
     }
+    void confirmedIds;
     db.prepare(
       "UPDATE newsletter_sends SET status = 'sent', finished_at = ?, recipient_count = ?, error = NULL WHERE issue_id = ?",
     ).run(nowSeconds(clock(deps)), recipientCount, issue.id);
@@ -626,6 +639,36 @@ export async function sendIssue(
     );
     return { ok: false, reason: "send_failed", status: 502 };
   }
+}
+
+export function cleanupUnconfirmedSignups(nowMs = Date.now()): number {
+  const cutoff = nowSeconds(nowMs) - PENDING_SIGNUP_TTL_SECONDS;
+  const result = raw()
+    .prepare("DELETE FROM newsletter_subscribers WHERE status = 'pending' AND consent_requested_at < ?")
+    .run(cutoff);
+  return result.changes;
+}
+
+export function deleteSubscriberByEmail(emailRaw: string): boolean {
+  const email = normalizeEmail(emailRaw);
+  const row = getSubscriberByEmail(email);
+  if (!row) return false;
+  raw().prepare("DELETE FROM newsletter_deliveries WHERE subscriber_id = ?").run(row.id);
+  raw().prepare("DELETE FROM newsletter_subscribers WHERE id = ?").run(row.id);
+  return true;
+}
+
+export function newsletterAdminStatus(env: NodeJS.ProcessEnv = process.env) {
+  const confirmedCount = (
+    raw().prepare("SELECT COUNT(*) AS n FROM newsletter_subscribers WHERE status = 'confirmed'").get() as { n: number }
+  ).n;
+  const mode = emailMode(env);
+  return {
+    emailMode: mode,
+    confirmedCount,
+    canSend: mode === "resend" && confirmedCount > 0,
+    consentTextVersion: CONSENT_TEXT_VERSION,
+  };
 }
 
 export function seedDemoIssueIfEmpty(): void {

@@ -32,9 +32,9 @@ Putting every confirmed reader on the magic-auth allowlist would either grant
 them the same gate as private subdomains, or require host-scoped ACLs that this
 repo cannot verify. A dedicated HMAC cookie, issued after a newsletter confirm
 or read-link, stays scoped to `/uutiskirje`. Admin send stays behind the
-existing `/dashboard` Basic Auth. In production the newsletter admin API also
-requires `DASHBOARD_API_TOKEN` (`X-Dashboard-Token`); the admin page asks for
-it if the API answers 401.
+existing `/dashboard` Basic Auth. The newsletter admin API uses a separate
+`NEWSLETTER_ADMIN_TOKEN` (`X-Newsletter-Admin-Token`) so the existing dashboard
+cron and `DASHBOARD_API_TOKEN` behaviour stay unchanged.
 
 ## Subscriber gate
 
@@ -45,10 +45,10 @@ Email links (all signed, purpose-bound):
 
 | Purpose | Lifetime | URL |
 |---|---|---|
-| Confirm signup | 48 h, single use | `GET /api/newsletter/confirm?token=` |
-| Read / log in | 30 min, single use | `GET /api/newsletter/access?token=` |
-| Session cookie | 30 d | set after confirm or access |
-| Unsubscribe | ~10 years | `GET` or `POST /api/newsletter/unsubscribe?token=` |
+| Confirm signup | 48 h, single use | email opens `/uutiskirje/vahvista?token=`; confirm is `POST` |
+| Read / log in | issue URL | `/uutiskirje/<slug>`; login form sends a 30 min access link |
+| Session cookie | 30 d | set after confirm or access; bound to unsubscribe generation |
+| Unsubscribe | ~10 years, deterministic | email opens `/uutiskirje/peru?token=`; `POST` unsubscribes. RFC 8058 one-click `POST` still works. |
 
 Every issue email includes `List-Unsubscribe` and `List-Unsubscribe-Post: List-Unsubscribe=One-Click`.
 
@@ -147,6 +147,7 @@ See `.env.example`. Required before the feature can sign tokens:
 - `NEWSLETTER_PUBLIC_URL` — `https://jaakkola.xyz`
 - `NEWSLETTER_EMAIL_MODE` — `sink` (default, no provider call) or `resend`
 - `NEWSLETTER_DRAFT_TOKEN` — bearer token for the weekly job
+- `NEWSLETTER_ADMIN_TOKEN` — required in production for `/api/dashboard/newsletter/*`
 - `RESEND_API_KEY` — send-only is enough for batch sends
 - Optional: `NEWSLETTER_DB_PATH`, `NEWSLETTER_INBOX_DIR`, `NEWSLETTER_SINK_DIR`,
   `NEWSLETTER_SEED_DEMO=1` (local demo issue), `NEWSLETTER_API_ORIGIN` (CMS →
@@ -190,8 +191,9 @@ Do not run these from this PR.
 ### 1. Express (`jaakkolaxyz.service`)
 
 Same pattern as [deploy.md](deploy.md): build from the merge commit, back up
-SQLite (`data/newsletter.db` once it exists), stop, copy `dist/index.cjs` (and
-`dist/public/dashboard/newsletter.html`), start.
+SQLite (`data/newsletter.db` once it exists), stop, copy `dist/index.cjs` **and**
+`public-static/dashboard/newsletter.html` (the admin route reads that source
+path, not only `dist/public/`), start.
 
 Add the new variables to the server `.env`. Schema is created on start
 (`initNewsletterSchema`). Include `newsletter` in the backup loop:
@@ -208,7 +210,9 @@ loopback.
 
 ### 3. Caddy
 
-Add to the `jaakkola.xyz` block, **before** the catch-all to EmDash:
+Add this handle to the live `jaakkola.xyz` block, **before** the catch-all to
+EmDash. Do not replace the whole block and do not run a splice script for this
+change:
 
 ```caddy
 handle /api/newsletter/* {

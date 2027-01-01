@@ -19,6 +19,7 @@ export const newsletterSubscribers = sqliteTable(
     unsubscribedAt: integer("unsubscribed_at"),
     confirmNonce: text("confirm_nonce"),
     unsubGeneration: integer("unsub_generation").notNull().default(0),
+    consentTextVersion: text("consent_text_version"),
     createdAt: integer("created_at").notNull(),
     updatedAt: integer("updated_at").notNull(),
   },

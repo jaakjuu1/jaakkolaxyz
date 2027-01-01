@@ -49,8 +49,27 @@ function deps() {
     mailer,
     from: "Peliviikko <uutiskirje@example.test>",
     publicUrl: "http://newsletter.test",
+    env: { ...process.env, NEWSLETTER_EMAIL_MODE: "resend" },
     log: () => {},
   };
+}
+
+async function postConfirm(token: string) {
+  return fetch(`${baseUrl}/api/newsletter/confirm`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ token }),
+    redirect: "manual",
+  });
+}
+
+async function postUnsubscribe(token: string) {
+  return fetch(`${baseUrl}/api/newsletter/unsubscribe`, {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json" },
+    body: JSON.stringify({ token }),
+    redirect: "manual",
+  });
 }
 
 before(async () => {
@@ -166,16 +185,17 @@ test("double opt-in: pending subscribers cannot read, confirm opens the body, un
   assert.equal(JSON.stringify(pending.body).includes(FULL_BODY_MARK), false);
 
   const confirmToken = tokenFromLastMail("confirm", "lukija@example.test");
-  const confirmRes = await fetch(`${baseUrl}/api/newsletter/confirm?token=${encodeURIComponent(confirmToken)}`, {
+  const confirmGet = await fetch(`${baseUrl}/api/newsletter/confirm?token=${encodeURIComponent(confirmToken)}`, {
     redirect: "manual",
   });
+  assert.equal(confirmGet.status, 302);
+  assert.match(confirmGet.headers.get("location") ?? "", /\/uutiskirje\/vahvista/);
+  const confirmRes = await postConfirm(confirmToken);
   assert.equal(confirmRes.status, 302);
   const cookie = cookieFrom(confirmRes);
   assert.ok(cookie.startsWith("nl_session="));
 
-  const reused = await fetch(`${baseUrl}/api/newsletter/confirm?token=${encodeURIComponent(confirmToken)}`, {
-    redirect: "manual",
-  });
+  const reused = await postConfirm(confirmToken);
   assert.match(reused.headers.get("location") ?? "", /tila=virhe/);
 
   const opened = await json("/api/newsletter/issues/2027-01-01-avaus", { headers: { cookie } });
@@ -214,9 +234,7 @@ test("unsubscribe is one click and then the full body is denied", async () => {
     body: JSON.stringify({ email: "poistuja@example.test" }),
   });
   const confirmToken = tokenFromLastMail("confirm", "poistuja@example.test");
-  const confirmRes = await fetch(`${baseUrl}/api/newsletter/confirm?token=${encodeURIComponent(confirmToken)}`, {
-    redirect: "manual",
-  });
+  const confirmRes = await postConfirm(confirmToken);
   const cookie = cookieFrom(confirmRes);
 
   const send = await json("/api/dashboard/newsletter/issues/2027-01-01-avaus/send", {
@@ -232,9 +250,15 @@ test("unsubscribe is one click and then the full body is denied", async () => {
   const token = new URL(unsubUrl).searchParams.get("token");
   assert.ok(token);
 
-  const unsub = await fetch(`${baseUrl}/api/newsletter/unsubscribe?token=${encodeURIComponent(token!)}`, {
+  const unsubGet = await fetch(`${baseUrl}/api/newsletter/unsubscribe?token=${encodeURIComponent(token!)}`, {
     redirect: "manual",
   });
+  assert.equal(unsubGet.status, 302);
+  assert.match(unsubGet.headers.get("location") ?? "", /\/uutiskirje\/peru/);
+  const stillOpen = await json("/api/newsletter/issues/2027-01-01-avaus", { headers: { cookie } });
+  assert.equal(stillOpen.body.data.gated, false);
+
+  const unsub = await postUnsubscribe(token!);
   assert.equal(unsub.status, 302);
   assert.match(unsub.headers.get("location") ?? "", /peruttu\?tila=ok/);
 
@@ -280,8 +304,8 @@ test("test-send does not mark the issue as sent, and a real send is idempotent",
   });
   assert.equal(first.status, 200);
   assert.equal(first.body.alreadySent, false);
-  const batchesAfterFirst = mailer.batches.length;
-  assert.ok(batchesAfterFirst > beforeBatches);
+  const sentAfterFirst = mailer.sent.filter((row) => row.subject === "Toinen numero").length;
+  assert.ok(sentAfterFirst > 0);
 
   const second = await json("/api/dashboard/newsletter/issues/2027-01-15-toinen/send", {
     method: "POST",
@@ -290,7 +314,7 @@ test("test-send does not mark the issue as sent, and a real send is idempotent",
   });
   assert.equal(second.status, 200);
   assert.equal(second.body.alreadySent, true);
-  assert.equal(mailer.batches.length, batchesAfterFirst);
+  assert.equal(mailer.sent.filter((row) => row.subject === "Toinen numero").length, sentAfterFirst);
 });
 
 test("send without confirm:true is refused", async () => {
@@ -356,14 +380,16 @@ test("retry after a failed send does not mail already-acked subscribers again", 
     body: JSON.stringify({ email: "retry@example.test" }),
   });
   const confirmToken = tokenFromLastMail("confirm", "retry@example.test");
-  await fetch(`${baseUrl}/api/newsletter/confirm?token=${encodeURIComponent(confirmToken)}`, { redirect: "manual" });
+  await postConfirm(confirmToken);
 
   let calls = 0;
-  const original = mailer.sendBatch.bind(mailer);
-  mailer.sendBatch = async (emails) => {
-    calls += 1;
-    if (calls === 1) throw new Error("provider timeout");
-    return original(emails);
+  const original = mailer.send.bind(mailer);
+  mailer.send = async (email) => {
+    if (email.subject === "Retry-numero") {
+      calls += 1;
+      if (calls === 1) throw new Error("provider timeout");
+    }
+    return original(email);
   };
   try {
     const first = await json("/api/dashboard/newsletter/issues/2027-02-01-retry/send", {
@@ -389,7 +415,7 @@ test("retry after a failed send does not mail already-acked subscribers again", 
     for (const row of retryMails) byRecipient.set(row.to, (byRecipient.get(row.to) ?? 0) + 1);
     for (const count of byRecipient.values()) assert.equal(count, 1);
   } finally {
-    mailer.sendBatch = original;
+    mailer.send = original;
   }
 });
 
@@ -400,7 +426,7 @@ test("an old unsubscribe token cannot cancel a later re-subscribe", async () => 
     body: JSON.stringify({ email: "palaaja@example.test" }),
   });
   let confirmToken = tokenFromLastMail("confirm", "palaaja@example.test");
-  await fetch(`${baseUrl}/api/newsletter/confirm?token=${encodeURIComponent(confirmToken)}`, { redirect: "manual" });
+  await postConfirm(confirmToken);
 
   await json("/api/dashboard/newsletter/issues/2027-01-01-avaus/test-send", {
     method: "POST",
@@ -415,9 +441,7 @@ test("an old unsubscribe token cannot cancel a later re-subscribe", async () => 
   assert.equal(decoded.p, "unsubscribe");
   assert.equal(typeof decoded.g, "number");
 
-  const unsub = await fetch(`${baseUrl}/api/newsletter/unsubscribe?token=${encodeURIComponent(oldToken!)}`, {
-    redirect: "manual",
-  });
+  const unsub = await postUnsubscribe(oldToken!);
   assert.equal(unsub.status, 302);
 
   await json("/api/newsletter/subscribe", {
@@ -426,15 +450,11 @@ test("an old unsubscribe token cannot cancel a later re-subscribe", async () => 
     body: JSON.stringify({ email: "palaaja@example.test" }),
   });
   confirmToken = tokenFromLastMail("confirm", "palaaja@example.test");
-  const reconfirm = await fetch(`${baseUrl}/api/newsletter/confirm?token=${encodeURIComponent(confirmToken)}`, {
-    redirect: "manual",
-  });
+  const reconfirm = await postConfirm(confirmToken);
   assert.match(reconfirm.headers.get("location") ?? "", /tila=ok/);
   const cookie = cookieFrom(reconfirm);
 
-  const replay = await fetch(`${baseUrl}/api/newsletter/unsubscribe?token=${encodeURIComponent(oldToken!)}`, {
-    redirect: "manual",
-  });
+  const replay = await postUnsubscribe(oldToken!);
   assert.match(replay.headers.get("location") ?? "", /tila=virhe/);
 
   const stillOpen = await json("/api/newsletter/issues/2027-01-01-avaus", { headers: { cookie } });

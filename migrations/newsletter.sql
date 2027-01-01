@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS newsletter_subscribers (
   unsubscribed_at INTEGER,
   confirm_nonce TEXT,
   unsub_generation INTEGER NOT NULL DEFAULT 0,
+  consent_text_version TEXT,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
