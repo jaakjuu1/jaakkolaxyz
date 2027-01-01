@@ -20,6 +20,9 @@ export const CHILD_SITEMAPS: readonly string[] = [
 /** Locale-neutral paths of the static pages, each listed in every language with alternates. */
 export const STATIC_PATHS: readonly string[] = ["/", "/blog"];
 
+/** Finnish-only public pages (no `/en/` twin). */
+export const FI_ONLY_PATHS: readonly string[] = ["/uutiskirje"];
+
 /**
  * Origin for absolute URLs, resolved as EmDash resolves it for its own sitemaps: the
  * site setting `url`, then EMDASH_SITE_URL (the value astro.config passes to emdash()),
@@ -50,6 +53,16 @@ export function staticUrlEntries(origin: string): string[] {
 				"  </url>",
 			);
 		}
+	}
+	for (const path of FI_ONLY_PATHS) {
+		const href = origin + path;
+		lines.push(
+			"  <url>",
+			`    <loc>${xmlEscape(href)}</loc>`,
+			`    <xhtml:link rel="alternate" hreflang="fi" href="${xmlEscape(href)}" />`,
+			`    <xhtml:link rel="alternate" hreflang="x-default" href="${xmlEscape(href)}" />`,
+			"  </url>",
+		);
 	}
 	return lines;
 }

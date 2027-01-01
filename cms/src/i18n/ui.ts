@@ -32,6 +32,7 @@ const fi = {
 	"nav.main": "Päävalikko",
 	"nav.blog": "Blogi",
 	"nav.learn": "Oppimispolut",
+	"nav.newsletter": "Peliviikko",
 	"nav.contact": "Ota yhteyttä",
 	"nav.switchLang": "Vaihda kieli",
 
@@ -41,6 +42,7 @@ const fi = {
 	"theme.toggle": "Vaihda teema",
 
 	"footer.privacy": "Tietosuoja",
+	"footer.newsletter": "Peliviikko",
 	"footer.nav": "Alatunnisteen linkit",
 
 	"skip.content": "Siirry sisältöön",
@@ -74,6 +76,7 @@ const en: Record<UIKey, string> = {
 	"nav.main": "Main navigation",
 	"nav.blog": "Blog",
 	"nav.learn": "Learn",
+	"nav.newsletter": "Peliviikko",
 	"nav.contact": "Contact",
 	"nav.switchLang": "Switch language",
 
@@ -83,6 +86,7 @@ const en: Record<UIKey, string> = {
 	"theme.toggle": "Switch theme",
 
 	"footer.privacy": "Privacy",
+	"footer.newsletter": "Peliviikko",
 	"footer.nav": "Footer links",
 
 	"skip.content": "Skip to content",

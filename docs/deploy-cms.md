@@ -16,11 +16,11 @@ After cutover, Caddy sends `jaakkola.xyz` traffic to two local processes:
 
 | Requests | Goes to | Notes |
 |---|---|---|
-| `/api/ateneum/*`, `/ateneum*`, `/api/contact` | Express `127.0.0.1:5000` (`jaakkolaxyz.service`) | unchanged |
+| `/api/ateneum/*`, `/ateneum*`, `/api/contact`, `/api/newsletter/*` | Express `127.0.0.1:5000` (`jaakkolaxyz.service`) | newsletter API; public pages `/uutiskirje*` stay on EmDash |
 | `/api/dashboard/*`, `/dashboard*` | Express `127.0.0.1:5000` | Basic Auth stays in Caddy |
 | `/_emdash/*` | EmDash `127.0.0.1:4321` (`jaakkolaxyz-cms.service`) | admin and API limited to Juuso's IP (section 5); media files public |
 | `/_astro/*` | EmDash | Astro already sends `Cache-Control: public, max-age=31536000, immutable` for hashed assets; Caddy adds nothing |
-| everything else (`/`, `/blog`, `/privacy`, `/learn/`, `/reports/`, `/pelit/`, `/sitemap*.xml`, `/robots.txt`, `/rss.xml`) | EmDash `127.0.0.1:4321` | |
+| everything else (`/`, `/blog`, `/privacy`, `/uutiskirje`, `/learn/`, `/reports/`, `/pelit/`, `/sitemap*.xml`, `/robots.txt`, `/rss.xml`) | EmDash `127.0.0.1:4321` | |
 
 Until the Express split is deployed (section 12), Express still serves the old SPA at `/`.
 
@@ -455,6 +455,9 @@ jaakkola.xyz {
 	handle /api/contact {
 		reverse_proxy 127.0.0.1:5000
 	}
+	handle /api/newsletter/* {
+		reverse_proxy 127.0.0.1:5000
+	}
 	handle /dashboard* {
 		basic_auth {
 			<USER-FROM-BACKUP> <HASH-FROM-BACKUP>
@@ -509,6 +512,9 @@ jaakkola.xyz {
 		reverse_proxy 127.0.0.1:5000
 	}
 	handle /api/contact {
+		reverse_proxy 127.0.0.1:5000
+	}
+	handle /api/newsletter/* {
 		reverse_proxy 127.0.0.1:5000
 	}
 	handle /dashboard* {

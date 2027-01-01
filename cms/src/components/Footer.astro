@@ -42,6 +42,13 @@ const links = [
 					</a>
 				))
 			}
+			{
+				lang === "fi" && (
+					<a href="/uutiskirje" class="transition-colors hover:text-white">
+						{t(lang, "footer.newsletter")}
+					</a>
+				)
+			}
 			<a href={privacyHref} class="transition-colors hover:text-white">
 				{t(lang, "footer.privacy")}
 			</a>
