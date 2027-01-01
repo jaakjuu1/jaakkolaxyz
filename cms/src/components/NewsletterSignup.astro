@@ -1,0 +1,105 @@
+---
+interface Props {
+	subscribed?: boolean;
+}
+const { subscribed = false } = Astro.props;
+---
+
+{
+	subscribed ? (
+		<p class="rounded-md border border-border bg-secondary/30 px-4 py-3 text-sm">
+			Olet kirjautunut tilaajana. Voit lukea numeroiden koko tekstin.
+			<button type="button" data-nl-logout class="ml-2 underline">Kirjaudu ulos</button>
+		</p>
+	) : (
+		<div class="grid gap-8 md:grid-cols-2">
+			<form data-nl-subscribe class="space-y-3" method="post" action="/api/newsletter/subscribe">
+				<h2 class="font-serif text-2xl">Tilaa Peliviikko</h2>
+				<p class="text-sm text-muted-foreground">
+					Saat vahvistuslinkin sähköpostiisi. Vasta vahvistettu tilaus lasketaan. Voit perua milloin tahansa.
+					<a href="/uutiskirje/tietosuoja" class="underline">Tietosuoja</a>
+					·
+					<a href="/tietosuoja" class="underline">Tietosuojaseloste</a>
+				</p>
+				<label class="block text-sm font-medium" for="nl-email">Sähköposti</label>
+				<input
+					id="nl-email"
+					name="email"
+					type="email"
+					required
+					maxlength="254"
+					autocomplete="email"
+					class="flex h-10 w-full rounded-md border border-input bg-transparent px-3 text-sm"
+				/>
+				<div class="absolute -left-[9999px] h-0 w-0 overflow-hidden" aria-hidden="true">
+					<label for="nl-website">Website</label>
+					<input id="nl-website" name="website" type="text" tabindex="-1" autocomplete="off" />
+				</div>
+				<button
+					type="submit"
+					class="inline-flex h-10 items-center rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground"
+				>
+					Tilaa
+				</button>
+				<p data-nl-subscribe-status class="text-sm" hidden></p>
+			</form>
+			<form data-nl-login class="space-y-3" method="post" action="/api/newsletter/login">
+				<h2 class="font-serif text-2xl">Olen jo tilaaja</h2>
+				<p class="text-sm text-muted-foreground">Lähetämme kertakirjautumislinkin, jolla koko numero aukeaa.</p>
+				<label class="block text-sm font-medium" for="nl-login-email">Sähköposti</label>
+				<input
+					id="nl-login-email"
+					name="email"
+					type="email"
+					required
+					maxlength="254"
+					autocomplete="email"
+					class="flex h-10 w-full rounded-md border border-input bg-transparent px-3 text-sm"
+				/>
+				<button
+					type="submit"
+					class="inline-flex h-10 items-center rounded-md border border-input px-4 text-sm font-medium"
+				>
+					Lähetä kirjautumislinkki
+				</button>
+				<p data-nl-login-status class="text-sm" hidden></p>
+			</form>
+		</div>
+	)
+}
+
+<script>
+	async function postJson(url: string, body: unknown) {
+		const res = await fetch(url, {
+			method: "POST",
+			headers: { "content-type": "application/json", accept: "application/json" },
+			body: JSON.stringify(body),
+		});
+		const data = await res.json().catch(() => ({}));
+		return { ok: res.ok, data };
+	}
+
+	function bindForm(selector: string, statusSelector: string, url: string) {
+		const form = document.querySelector<HTMLFormElement>(selector);
+		const status = document.querySelector<HTMLElement>(statusSelector);
+		form?.addEventListener("submit", async (event) => {
+			event.preventDefault();
+			const fd = new FormData(form);
+			const payload = Object.fromEntries(fd.entries());
+			const { ok, data } = await postJson(url, payload);
+			if (status) {
+				status.hidden = false;
+				status.textContent = String(data.message || (ok ? "Valmis." : "Pyyntö epäonnistui."));
+			}
+			if (ok) form.reset();
+		});
+	}
+
+	bindForm("[data-nl-subscribe]", "[data-nl-subscribe-status]", "/api/newsletter/subscribe");
+	bindForm("[data-nl-login]", "[data-nl-login-status]", "/api/newsletter/login");
+
+	document.querySelector("[data-nl-logout]")?.addEventListener("click", async () => {
+		await fetch("/api/newsletter/logout", { method: "POST" });
+		location.reload();
+	});
+</script>

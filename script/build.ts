@@ -27,6 +27,7 @@ const allowlist = [
   "passport-local",
   "pg",
   "resend",
+  "sanitize-html",
   "@aws-sdk/client-ses",
   "@aws-sdk/client-sesv2",
   "stripe",

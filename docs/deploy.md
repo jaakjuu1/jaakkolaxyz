@@ -23,7 +23,7 @@ service restarts. A runbook is a plan, not permission.
 | App directory | `/home/clawdbot/jaakkolaxyz` (git checkout of this repo, plus untracked runtime files) |
 | Service | `jaakkolaxyz.service` (systemd): `node dist/index.cjs`, `WorkingDirectory` = app directory, `EnvironmentFile` = `.env`, `PORT=5000`, `Restart=on-failure` |
 | Reverse proxy | Caddy: everything on `jaakkola.xyz` → `localhost:5000`; `/api/dashboard/*` and `/dashboard/*` additionally sit behind basic auth (the dashboard code is not in the running bundle, so those routes have nothing behind them) |
-| Runtime data, **not in git** | `.env`, `data/ateneum.db`, `data/dashboard.db`, `data/contact.db` (SQLite, WAL mode), `releases/`, `backups/` |
+| Runtime data, **not in git** | `.env`, `data/ateneum.db`, `data/dashboard.db`, `data/contact.db`, `data/newsletter/newsletter.db` (SQLite, WAL mode), `releases/`, `backups/` |
 
 There is no CI/CD. Production is updated by copying built files over SSH. The
 server never builds from git itself.
@@ -37,6 +37,7 @@ server never builds from git itself.
 | Blog images (`client/public/blog-images/`) | no | no | copy into **both** `client/public/blog-images/` and `dist/public/blog-images/` on the server (static files are served from `dist/public/`) |
 | Static report pages (`client/public/reports/<slug>/`) | no | no | copy into **both** `client/public/reports/` and `dist/public/reports/` on the server |
 | `client/`, `server/`, `shared/`, `public-static/`, `package.json` | **yes** | **yes** | full release (below) |
+| Newsletter (`server/newsletter-*.ts`, `/uutiskirje`) | **yes** (Express **and** CMS) | **yes** | see [newsletter.md](newsletter.md); Caddy must send `/api/newsletter/*` to `:5000` |
 
 ## Full release (code or client)
 
@@ -47,7 +48,7 @@ server never builds from git itself.
    ```bash
    RELEASE_DIR=$(mktemp -d /tmp/jaakkolaxyz-release.XXXXXX)
    git worktree add --detach "$RELEASE_DIR" "$MERGE_SHA" && cd "$RELEASE_DIR"
-   npm ci && npm run check && npm run test:ateneum && npm run test:dashboard && npm run test:contact && npm run test:blog && npm run build
+   npm ci && npm run check && npm run test:ateneum && npm run test:dashboard && npm run test:contact && npm run test:blog && npm run test:newsletter && npm run build
    test -s dist/index.cjs && node --check dist/index.cjs
    ```
 
@@ -136,7 +137,7 @@ Before any release or schema change:
 
 ```bash
 ssh teppo-server 'cd ~/jaakkolaxyz && B=backups/db-$(date +%Y%m%d-%H%M%S) && mkdir -m 700 "$B" &&
-  for db in ateneum dashboard contact; do [ -f data/$db.db ] && sqlite3 data/$db.db ".backup $B/$db.db"; done &&
+  for db in ateneum dashboard contact newsletter; do [ -f data/$db.db ] && sqlite3 data/$db.db ".backup $B/$db.db"; done &&
   cp -p .env "$B/env.bak" && chmod 600 "$B"/* && echo "$B"'
 ```
 

@@ -1,0 +1,31 @@
+---
+import Base from "../../layouts/Base.astro";
+
+Astro.response.headers.set("Cache-Control", "private, no-store");
+Astro.response.headers.set("Referrer-Policy", "no-referrer");
+const token = Astro.url.searchParams.get("token") ?? "";
+---
+
+<Base title="Vahvista tilaus" lang="fi" noindex>
+	<section class="container mx-auto max-w-xl px-4 py-16 md:px-6">
+		<h1 class="font-serif text-4xl">Vahvista tilaus</h1>
+		<p class="mt-4 text-muted-foreground">
+			Sähköpostiohjelmat voivat avata linkkejä automaattisesti. Vahvista tilaus painikkeella.
+		</p>
+		{
+			token ? (
+				<form class="mt-8" method="post" action="/api/newsletter/confirm">
+					<input type="hidden" name="token" value={token} />
+					<button
+						type="submit"
+						class="inline-flex h-10 items-center rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground"
+					>
+						Vahvista tilaus
+					</button>
+				</form>
+			) : (
+				<p class="mt-8 text-muted-foreground">Vahvistuslinkki puuttuu.</p>
+			)
+		}
+	</section>
+</Base>

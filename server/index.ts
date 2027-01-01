@@ -10,6 +10,7 @@ import { seedAteneum } from "./ateneum-seed";
 import { registerAteneumRoutes } from "./ateneum-routes";
 import { initDashboardSchema } from "./dashboard-db";
 import { registerDashboardRoutes } from "./dashboard-routes";
+import { registerNewsletterRoutes } from "./newsletter-routes";
 
 // Load local .env / .env.google before reading process.env in modules below.
 loadAteneumEnvFiles();
@@ -52,7 +53,10 @@ export function log(message: string, source = "express") {
 app.use((req, res, next) => {
   const start = Date.now();
   const path = req.path;
-  const mayLogResponseBody = !path.startsWith("/api/ateneum");
+  const mayLogResponseBody =
+    !path.startsWith("/api/ateneum") &&
+    !path.startsWith("/api/newsletter") &&
+    !path.startsWith("/api/dashboard/newsletter");
   let capturedJsonResponse: Record<string, any> | undefined = undefined;
 
   const originalResJson = res.json;
@@ -100,6 +104,15 @@ async function startServer() {
     log("dashboard routes registered", "dashboard");
   } catch (err: any) {
     console.error("[dashboard] initialization failed:", err);
+  }
+
+  // Subscriber newsletter API and admin preview. Public pages live on EmDash
+  // (/uutiskirje); Caddy sends /api/newsletter/* here. Admin UI is /dashboard/newsletter.
+  try {
+    registerNewsletterRoutes(app);
+    log("newsletter routes registered", "newsletter");
+  } catch (err: any) {
+    console.error("[newsletter] initialization failed:", err);
   }
 
   app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {

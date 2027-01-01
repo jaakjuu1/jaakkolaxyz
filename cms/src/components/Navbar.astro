@@ -11,11 +11,13 @@ const { lang, translationPath } = Astro.props;
 const other = otherLang(lang);
 const homeHref = localizePath("/", lang);
 const blogHref = localizePath("/blog", lang);
+const newsletterHref = "/uutiskirje";
 const contactHref = `${homeHref}#lead-capture`;
 const switchHref = translationPath ?? localizePath("/", other);
 const path = Astro.url.pathname;
 const onBlog = path === blogHref || path.startsWith(`${blogHref}/`);
 const onLearn = path === "/learn" || path.startsWith("/learn/");
+const onNewsletter = path === newsletterHref || path.startsWith(`${newsletterHref}/`);
 const currentName = t(lang, `lang.${lang}` as const);
 const switchName = t(lang, `lang.${other}` as const);
 ---
@@ -48,6 +50,17 @@ const switchName = t(lang, `lang.${other}` as const);
 		>
 			{t(lang, "nav.learn")}
 		</a>
+		{
+			lang === "fi" && (
+				<a
+					href={newsletterHref}
+					aria-current={onNewsletter ? "page" : undefined}
+					class="inline-flex h-8 items-center justify-center rounded-md px-3 text-sm font-medium whitespace-nowrap transition-colors hover:bg-secondary/50"
+				>
+					{t(lang, "nav.newsletter")}
+				</a>
+			)
+		}
 
 		<a
 			href={switchHref}

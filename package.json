@@ -13,6 +13,7 @@
     "test:dashboard": "tsx --test tests/dashboard/*.test.ts",
     "test:contact": "tsx --test tests/contact/*.test.ts",
     "test:blog": "tsx --test tests/blog/*.test.ts",
+    "test:newsletter": "tsx --test tests/newsletter/*.test.ts",
     "test:ateneum:browser": "python3 tests/ateneum/browser_qa.py",
     "db:push": "drizzle-kit push"
   },
@@ -82,6 +83,7 @@
     "react-resizable-panels": "^2.1.9",
     "recharts": "^2.15.4",
     "resend": "^6.32.0",
+    "sanitize-html": "^2.19.0",
     "sonner": "^2.0.7",
     "ssh2": "^1.17.0",
     "tailwind-merge": "^3.3.1",
@@ -108,6 +110,7 @@
     "@types/passport-local": "^1.0.38",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
+    "@types/sanitize-html": "^2.16.2",
     "@types/ssh2": "^1.15.5",
     "@types/ws": "^8.5.13",
     "@vitejs/plugin-react": "^5.0.4",

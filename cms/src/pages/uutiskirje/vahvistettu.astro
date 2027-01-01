@@ -1,0 +1,30 @@
+---
+import Base from "../../layouts/Base.astro";
+
+Astro.response.headers.set("Cache-Control", "private, no-store");
+Astro.response.headers.set("Referrer-Policy", "no-referrer");
+const ok = Astro.url.searchParams.get("tila") === "ok";
+---
+
+<Base title={ok ? "Tilaus vahvistettu" : "Vahvistus epäonnistui"} lang="fi" noindex>
+	<section class="container mx-auto max-w-xl px-4 py-16 md:px-6">
+		{
+			ok ? (
+				<>
+					<h1 class="font-serif text-4xl">Tilaus vahvistettu</h1>
+					<p class="mt-4 text-muted-foreground">
+						Olet nyt Peliviikon tilaaja. Voit lukea julkaistujen numeroiden koko tekstin.
+					</p>
+				</>
+			) : (
+				<>
+					<h1 class="font-serif text-4xl">Linkki ei kelpaa</h1>
+					<p class="mt-4 text-muted-foreground">
+						Vahvistuslinkki on vanhentunut tai jo käytetty. Tilaa kirje uudelleen, niin saat uuden linkin.
+					</p>
+				</>
+			)
+		}
+		<p class="mt-8"><a href="/uutiskirje" class="underline">Takaisin Peliviikkoon</a></p>
+	</section>
+</Base>

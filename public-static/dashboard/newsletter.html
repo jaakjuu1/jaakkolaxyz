@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="fi">
+<head>
+<meta charset="utf-8">
+<title>Peliviikko — hallinta</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<style>
+  :root { --bg:#f6f6f4; --card:#fff; --ink:#1a1a1a; --muted:#6b6b6b; --rule:#e3e3df; --accent:#0a6e3a; }
+  * { box-sizing: border-box; }
+  body { margin:0; font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color:var(--ink); background:var(--bg); }
+  .wrap { max-width: 960px; margin: 0 auto; padding: 1.5rem 1.25rem 3rem; }
+  h1 { font-size: 1.5rem; margin: 0 0 .25rem; }
+  .muted { color: var(--muted); }
+  .card { background: var(--card); border: 1px solid var(--rule); border-radius: 6px; padding: 1rem; margin: 1rem 0; }
+  button, .btn { appearance:none; border:1px solid var(--accent); background:var(--accent); color:#fff; padding:.45rem .9rem; border-radius:4px; cursor:pointer; font:inherit; }
+  button.secondary { background:transparent; color:var(--accent); }
+  button:disabled { opacity:.55; cursor:not-allowed; }
+  input[type=email] { width: min(100%, 22rem); padding:.4rem .55rem; font:inherit; }
+  .row { display:flex; flex-wrap:wrap; gap:.6rem; align-items:center; margin-top:.75rem; }
+  .preview { border-top:1px solid var(--rule); margin-top:1rem; padding-top:1rem; }
+  .status { font-size:.85rem; }
+  .ok { color: var(--accent); }
+  .err { color: #c0392b; }
+  a { color: var(--accent); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <p class="muted"><a href="/dashboard/">← Dashboard</a></p>
+  <h1>Peliviikko</h1>
+  <p class="muted">Esikatsele numero, lähetä testi yhteen osoitteeseen, julkaise, ja lähetä vasta erillisellä vahvistuksella. Automaattista lähetystä ei ole.</p>
+  <p id="mode" class="muted"></p>
+  <div class="row">
+    <button type="button" id="ingest" class="secondary">Tuo kansion luonnokset</button>
+    <button type="button" id="cleanup" class="secondary">Siivoa vanhat vahvistamattomat</button>
+    <input type="email" id="delete-email" placeholder="poista@osoite.fi">
+    <button type="button" id="delete-sub" class="secondary">Poista tilaaja</button>
+    <span id="banner" class="status"></span>
+  </div>
+  <div id="list"></div>
+</div>
+<script>
+const banner = document.getElementById("banner");
+const list = document.getElementById("list");
+const modeEl = document.getElementById("mode");
+let adminStatus = { emailMode: "sink", confirmedCount: 0, canSend: false };
+
+function setBanner(text, ok) {
+  banner.textContent = text;
+  banner.className = "status " + (ok ? "ok" : "err");
+}
+
+function adminHeaders() {
+  const headers = { "content-type": "application/json" };
+  try {
+    const token = sessionStorage.getItem("newsletterAdminToken");
+    if (token) headers["x-newsletter-admin-token"] = token;
+  } catch (e) {}
+  return headers;
+}
+
+async function api(path, options) {
+  const res = await fetch(path, { credentials: "same-origin", headers: adminHeaders(), ...options });
+  if (res.status === 401) {
+    const token = prompt("Newsletter admin token (NEWSLETTER_ADMIN_TOKEN):");
+    if (token) {
+      try { sessionStorage.setItem("newsletterAdminToken", token); } catch (e) {}
+      return api(path, options);
+    }
+  }
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body.message || ("HTTP " + res.status));
+  return body;
+}
+
+function sendLabel(issue) {
+  if (!issue.send) return "ei lähetetty";
+  if (issue.send.status === "sent") return "lähetetty (" + issue.send.recipient_count + ")";
+  return issue.send.status;
+}
+
+async function load() {
+  const status = await api("/api/dashboard/newsletter/status");
+  adminStatus = status.data;
+  modeEl.textContent = "Tila: " + adminStatus.emailMode + " · vahvistettuja tilaajia: " + adminStatus.confirmedCount +
+    (adminStatus.canSend ? "" : " · lopullinen lähetys on estetty (sink-tila tai ei tilaajia)");
+  const body = await api("/api/dashboard/newsletter/issues");
+  list.innerHTML = "";
+  if (!body.data.length) {
+    list.innerHTML = "<p class='muted'>Ei numeroita. Tuo luonnos kansiosta tai rajapinnasta.</p>";
+    return;
+  }
+  for (const issue of body.data) {
+    const card = document.createElement("div");
+    card.className = "card";
+    const sendDisabled = issue.status !== "published" || (issue.send && issue.send.status === "sent") || !adminStatus.canSend;
+    card.innerHTML = `
+      <strong>${escapeHtml(issue.title)}</strong>
+      <div class="muted">${escapeHtml(issue.date)} · ${escapeHtml(issue.slug)} · ${escapeHtml(issue.status)} · ${escapeHtml(sendLabel(issue))}</div>
+      <p>${escapeHtml(issue.teaser)}</p>
+      <div class="preview"><div class="muted">Esikatselu</div>${issue.html}</div>
+      <div class="row">
+        <button type="button" data-publish="${issue.slug}" class="secondary" ${issue.status === "published" ? "disabled" : ""}>Julkaise sivulle</button>
+        <input type="email" data-test-email="${issue.slug}" placeholder="testi@osoite.fi">
+        <button type="button" data-test="${issue.slug}" class="secondary">Testilähetys</button>
+        <button type="button" data-send="${issue.slug}" ${sendDisabled ? "disabled" : ""}>Lähetä tilaajille</button>
+      </div>`;
+    list.appendChild(card);
+  }
+}
+
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/g, (ch) => ({ "&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;" }[ch]));
+}
+
+document.getElementById("ingest").addEventListener("click", async () => {
+  try {
+    const body = await api("/api/dashboard/newsletter/ingest", { method: "POST", body: "{}" });
+    setBanner("Tuotu: " + body.data.length + " tiedostoa", true);
+    await load();
+  } catch (err) { setBanner(err.message, false); }
+});
+
+document.getElementById("cleanup").addEventListener("click", async () => {
+  try {
+    const body = await api("/api/dashboard/newsletter/cleanup", { method: "POST", body: "{}" });
+    setBanner("Poistettu vahvistamattomia: " + body.deleted, true);
+  } catch (err) { setBanner(err.message, false); }
+});
+
+document.getElementById("delete-sub").addEventListener("click", async () => {
+  const email = document.getElementById("delete-email").value;
+  if (!confirm("Poistetaanko tilaaja " + email + " kokonaan? Tätä ei voi perua.")) return;
+  try {
+    const body = await api("/api/dashboard/newsletter/subscribers/delete", { method: "POST", body: JSON.stringify({ email, confirm: true }) });
+    setBanner(body.deleted ? "Tilaaja poistettu." : "Osoitetta ei löytynyt.", true);
+    await load();
+  } catch (err) { setBanner(err.message, false); }
+});
+
+list.addEventListener("click", async (event) => {
+  const t = event.target;
+  if (!(t instanceof HTMLElement)) return;
+  try {
+    if (t.dataset.publish) {
+      await api("/api/dashboard/newsletter/issues/" + t.dataset.publish + "/publish", { method: "POST", body: "{}" });
+      setBanner("Julkaistu. Lähetystä ei tehty.", true);
+      await load();
+    }
+    if (t.dataset.test) {
+      const input = list.querySelector('[data-test-email="' + t.dataset.test + '"]');
+      const email = input && "value" in input ? input.value : "";
+      await api("/api/dashboard/newsletter/issues/" + t.dataset.test + "/test-send", { method: "POST", body: JSON.stringify({ email }) });
+      setBanner("Testilähetys tehty. Numeroa ei merkitty lähetetyksi.", true);
+    }
+    if (t.dataset.send) {
+      if (!adminStatus.canSend) {
+        setBanner("Lopullinen lähetys on estetty tässä tilassa.", false);
+        return;
+      }
+      if (!confirm("Lähetetäänkö tämä numero kaikille vahvistetuille tilaajille? Toista lähetystä ei tehdä.")) return;
+      const body = await api("/api/dashboard/newsletter/issues/" + t.dataset.send + "/send", { method: "POST", body: JSON.stringify({ confirm: true }) });
+      setBanner(body.alreadySent ? "Numero oli jo lähetetty. Uutta lähetystä ei tehty." : ("Lähetetty " + body.recipientCount + " tilaajalle."), true);
+      await load();
+    }
+  } catch (err) { setBanner(err.message, false); }
+});
+
+load().catch((err) => setBanner(err.message, false));
+</script>
+</body>
+</html>
